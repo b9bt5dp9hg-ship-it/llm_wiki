@@ -28,6 +28,7 @@ CACHE_TTL = 300
 DEFAULT_CODEX = ("/Applications/ChatGPT.app/Contents/Resources/codex"
                  if os.path.isfile("/Applications/ChatGPT.app/Contents/Resources/codex")
                  else "/opt/homebrew/bin/codex")
+DESCENDANT_SCAN_INTERVAL = 2.0  # Sekunden zwischen Nachfahren-Schnappschuessen
 _process_lock = threading.RLock()
 _active_processes = {}
 _stopping = False
@@ -228,9 +229,43 @@ class SearchEngine:
         return run_codex_prompt(build_codex_args(self.codex_path, self.model), prompt, self.timeout)
 
 
+def _descendant_pids(root):
+    """Alle lebenden Nachfahren von root aus einem ps-Schnappschuss.
+
+    Codex startet jeden MCP-Server per setsid in einer EIGENEN Prozessgruppe
+    (gemessen: pgid == eigene pid). os.killpg auf die Gruppe des Leaders
+    erreicht sie darum nicht; ein Server, der sein stdin-EOF nicht mehr
+    verarbeitet -- etwa der LLM-Wiki-MCP ohne erreichbare Desktop-App --
+    ueberlebt den Aufraeumpfad und laeuft als Waise mit PPID=1 weiter.
+    """
+    try:
+        out = subprocess.run(["ps", "-Ao", "pid=,ppid="],
+                             capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    children = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        try:
+            pid, ppid = int(parts[0]), int(parts[1])
+        except ValueError:
+            continue
+        children.setdefault(ppid, []).append(pid)
+    seen, stack = set(), [root]
+    while stack:
+        for child in children.get(stack.pop(), ()):
+            if child not in seen:
+                seen.add(child)
+                stack.append(child)
+    return seen
+
+
 def run_codex_prompt(args, prompt, timeout):
     """Bounded shared runner; anonymous input file avoids blocking pipe writes."""
     proc = None
+    descendants, next_scan = set(), 0.0
     started = time.monotonic()
     try:
         with tempfile.TemporaryDirectory(prefix="llm-wiki-search-", dir="/private/tmp") as cwd, \
@@ -242,12 +277,18 @@ def run_codex_prompt(args, prompt, timeout):
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                     start_new_session=True)
             chunks, size = [], 0
+            # Nachfahren laufend erfassen: nach dem Tod des Leaders sind sie
+            # zu launchd reparentet und nicht mehr zuzuordnen.
             with selectors.DefaultSelector() as selector:
                 selector.register(proc.stdout, selectors.EVENT_READ)
                 while selector.get_map():
                     remaining = timeout - (time.monotonic() - started)
                     if remaining <= 0:
                         raise BridgeError("Search timed out")
+                    now = time.monotonic()
+                    if now >= next_scan:
+                        descendants |= _descendant_pids(proc.pid)
+                        next_scan = now + DESCENDANT_SCAN_INTERVAL
                     for key, _ in selector.select(min(remaining, 0.25)):
                         chunk = os.read(key.fd, 65536)
                         if not chunk:
@@ -277,6 +318,14 @@ def run_codex_prompt(args, prompt, timeout):
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
+            # Die Gruppe des Leaders deckt die MCP-Server nicht ab; sie sitzen
+            # je in einer eigenen. Ohne diesen Schritt bleiben haengende
+            # Server als dauerhaft CPU-fressende Waisen zurueck.
+            for pid in descendants - {proc.pid}:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
             proc.wait()
             if proc.stdout:
                 proc.stdout.close()

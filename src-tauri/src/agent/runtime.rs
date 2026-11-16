@@ -108,6 +108,12 @@ struct AgentLoopAction {
     #[serde(default)]
     path: Option<String>,
     #[serde(default)]
+    offset: Option<usize>,
+    #[serde(default)]
+    max_chars: Option<usize>,
+    #[serde(default)]
+    expected_revision: Option<String>,
+    #[serde(default)]
     content: Option<String>,
     #[serde(default)]
     allow_overwrite: Option<bool>,
@@ -125,6 +131,8 @@ struct AgentLoopAction {
 struct AgentObservation {
     tool: String,
     summary: String,
+    page_content_present: bool,
+    page_path: Option<String>,
 }
 
 impl AgentRuntime {
@@ -1421,30 +1429,42 @@ impl AgentRuntime {
                     cancellation,
                 )
                 .await?;
+            discard_stale_page_slices(&mut observations, &observation);
             observations.push(observation);
         }
 
         for iteration in 0..max_iterations {
             check_cancel(cancellation)?;
-            let must_finalize = force_final_next || retrieval_steps >= retrieval_budget;
-            let built_context = fit_context_to_model(
-                build_agent_context(AgentContextInput {
-                    query: message,
-                    project: &project_context,
-                    router: &router,
-                    history: &request.history,
-                    skills: &skills,
-                    skill_mode: request.skill_mode,
-                    references: &references,
-                    // Loop observations are appended below in the loop-specific
-                    // user block. Passing them through the generic retrieval
-                    // summary as well would duplicate large tool outputs on
-                    // every iteration.
-                    retrieval_summary: "",
-                    explicit_files: &explicit_files,
-                }),
-                self.llm_config.as_ref(),
+            let pending_page_continuation = observations
+                .iter()
+                .rev()
+                .find(|observation| observation.tool == "wiki.read_page")
+                .is_some_and(|observation| {
+                    observation
+                        .summary
+                        .contains("Content after this offset has not been read.")
+                });
+            let must_finalize = should_finalize_agent_loop(
+                force_final_next,
+                retrieval_steps,
+                retrieval_budget,
+                pending_page_continuation,
             );
+            let built_context = build_agent_context(AgentContextInput {
+                query: message,
+                project: &project_context,
+                router: &router,
+                history: &request.history,
+                skills: &skills,
+                skill_mode: request.skill_mode,
+                references: &references,
+                // Loop observations are appended below in the loop-specific
+                // user block. Passing them through the generic retrieval
+                // summary as well would duplicate large tool outputs on
+                // every iteration.
+                retrieval_summary: "",
+                explicit_files: &explicit_files,
+            });
             let (system, user) = if must_finalize {
                 (
                     build_agent_final_system(&built_context.system, request.retrieval_mode),
@@ -1466,6 +1486,10 @@ impl AgentRuntime {
                     ),
                 )
             };
+            let fitted_context =
+                fit_context_to_model(BuiltAgentContext { system, user }, self.llm_config.as_ref());
+            let system = fitted_context.system;
+            let user = fitted_context.user;
             last_prompt_chars = system.chars().count() + user.chars().count();
             tool_emit_event(
                 &mut tool_events,
@@ -1802,7 +1826,7 @@ impl AgentRuntime {
                 let latest = observations.last().expect("observation was just appended");
                 if retrieval_added_evidence(
                     &latest.tool,
-                    &latest.summary,
+                    latest.page_content_present,
                     evidence_count_before,
                     evidence_count_after,
                 ) {
@@ -1877,6 +1901,8 @@ impl AgentRuntime {
             Some(tool) => tool,
             None => {
                 return Ok(AgentObservation {
+                    page_content_present: false,
+                    page_path: None,
                     tool: "agent.action".to_string(),
                     summary: "invalid tool action: missing tool name".to_string(),
                 });
@@ -1936,6 +1962,8 @@ impl AgentRuntime {
                     AgentEvent::tool_end("shell.exec", Some(summary.clone())),
                 );
                 return Ok(AgentObservation {
+                    page_content_present: false,
+                    page_path: None,
                     tool: "shell.exec.preference_probe_skipped".to_string(),
                     summary,
                 });
@@ -1976,6 +2004,8 @@ impl AgentRuntime {
                     AgentEvent::tool_end("shell.exec", Some(detail.clone())),
                 );
                 return Ok(AgentObservation {
+                    page_content_present: false,
+                    page_path: None,
                     tool: SHELL_APPROVAL_REQUIRED_OBSERVATION.to_string(),
                     summary: format!(
                         "The Agent needs approval before it can run this command:\n\n`{command}`\n\nApprove the command if you want the Agent to continue with this skill."
@@ -2029,6 +2059,8 @@ impl AgentRuntime {
                         AgentEvent::tool_end(tool, Some(summary.clone())),
                     );
                     Ok(AgentObservation {
+                        page_content_present: false,
+                        page_path: None,
                         tool: tool.to_string(),
                         summary,
                     })
@@ -2050,6 +2082,8 @@ impl AgentRuntime {
                         AgentEvent::tool_end(tool, Some(format!("failed: {err}"))),
                     );
                     Ok(AgentObservation {
+                        page_content_present: false,
+                        page_path: None,
                         tool: tool.to_string(),
                         summary: format!("failed: {err}"),
                     })
@@ -2082,6 +2116,14 @@ impl AgentRuntime {
             AgentEvent::tool_start(tool, input_detail),
         );
 
+        let page_path = (tool == "wiki.read_page")
+            .then(|| {
+                input
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .flatten();
         let result = execute_tool_with_cancellation(
             tool_registry.execute(tool, input, self.tool_context()),
             cancellation,
@@ -2090,6 +2132,7 @@ impl AgentRuntime {
 
         match result {
             Ok(value) => {
+                let page_content_present = wiki_page_result_has_content(tool, &value);
                 let summary =
                     self.record_loop_tool_success(tool, value, references, events, event_sink)?;
                 tool_emit_event(
@@ -2108,6 +2151,8 @@ impl AgentRuntime {
                     AgentEvent::tool_end(tool, Some(summary.clone())),
                 );
                 Ok(AgentObservation {
+                    page_content_present,
+                    page_path,
                     tool: tool.to_string(),
                     summary,
                 })
@@ -2129,6 +2174,8 @@ impl AgentRuntime {
                     AgentEvent::tool_end(tool, Some(format!("failed: {err}"))),
                 );
                 Ok(AgentObservation {
+                    page_content_present: false,
+                    page_path,
                     tool: tool.to_string(),
                     summary: format!("failed: {err}"),
                 })
@@ -2168,7 +2215,12 @@ impl AgentRuntime {
                     .map(str::trim)
                     .filter(|path| !path.is_empty())
                     .ok_or_else(|| "wiki.read_page requires path".to_string())?;
-                Ok(serde_json::json!({ "path": path }))
+                Ok(serde_json::json!({
+                    "path": path,
+                    "offset": action.offset.unwrap_or(0),
+                    "maxChars": action.max_chars.unwrap_or(tools::MAX_READ_PAGE_CHARS),
+                    "expectedRevision": action.expected_revision,
+                }))
             }
             "skill.read_file" => {
                 let path = action
@@ -2278,10 +2330,32 @@ impl AgentRuntime {
                     .and_then(Value::as_str)
                     .unwrap_or("wiki page");
                 let content = value.get("content").and_then(Value::as_str).unwrap_or("");
+                let offset = value.get("offset").and_then(Value::as_u64).unwrap_or(0);
+                let total_chars = value
+                    .get("totalChars")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(content.chars().count() as u64);
+                let next_offset = value.get("nextOffset").and_then(Value::as_u64);
+                let revision = value.get("revision").and_then(Value::as_str);
+                // The tool already bounds each slice. Preserve every returned
+                // character so nextOffset cannot jump over hidden evidence.
                 let mut summary = format!(
-                    "read {path}\n{}",
-                    trim_chars(&collapse_whitespace(content), 4_000)
+                    "read {path}\n{content}\nPage range: {offset}..{} of {total_chars} Unicode scalar values; truncated={}.",
+                    offset + content.chars().count() as u64,
+                    next_offset.is_some(),
                 );
+                if let Some(revision) = revision {
+                    summary.push_str(&format!("\nSHA-256 revision: {revision}."));
+                }
+                if let Some(next) = next_offset {
+                    if let Some(revision) = revision {
+                        summary.push_str(&format!(
+                            "\nContinue with wiki.read_page using the same path, \"offset\":{next}, and \"expectedRevision\":\"{revision}\". Content after this offset has not been read."
+                        ));
+                    } else {
+                        summary.push_str("\nThe page is incomplete but its revision is missing. Restart at offset 0; do not combine this slice with a different revision.");
+                    }
+                }
                 if let Some(context) = value
                     .get("knowledgeContext")
                     .filter(|value| !value.is_null())
@@ -2842,6 +2916,15 @@ fn agent_loop_retrieval_budget(
     }
 }
 
+fn should_finalize_agent_loop(
+    force_final_next: bool,
+    retrieval_steps: usize,
+    retrieval_budget: usize,
+    pending_page_continuation: bool,
+) -> bool {
+    force_final_next || (retrieval_steps >= retrieval_budget && !pending_page_continuation)
+}
+
 fn is_agent_retrieval_tool(tool: &str) -> bool {
     matches!(
         tool,
@@ -2876,6 +2959,13 @@ fn retrieval_signature(tool: &str, input: &Value, mode: AgentRetrievalMode) -> S
             *query = Value::String(compact);
         }
     }
+    if tool == "wiki.read_page" {
+        if let Some(expected_revision) = normalized.get_mut("expectedRevision") {
+            if let Some(value) = expected_revision.as_str() {
+                *expected_revision = Value::String(value.to_ascii_lowercase());
+            }
+        }
+    }
     format!("{tool}:{}", canonical_json(&normalized))
 }
 
@@ -2887,21 +2977,41 @@ fn smart_evidence_count(references: &[AgentReference]) -> usize {
         .len()
 }
 
+fn wiki_page_result_has_content(tool: &str, value: &Value) -> bool {
+    tool == "wiki.read_page"
+        && (value
+            .get("content")
+            .and_then(Value::as_str)
+            .is_some_and(|content| !content.trim().is_empty())
+            || value.get("nextOffset").and_then(Value::as_u64).is_some())
+}
+
+fn discard_stale_page_slices(
+    observations: &mut Vec<AgentObservation>,
+    latest: &AgentObservation,
+) -> usize {
+    if latest.tool != "wiki.read_page" || !latest.summary.contains("revision changed") {
+        return 0;
+    }
+    let Some(changed_path) = latest.page_path.as_deref() else {
+        return 0;
+    };
+    let before = observations.len();
+    observations.retain(|observation| {
+        observation.tool != "wiki.read_page"
+            || observation.page_path.as_deref() != Some(changed_path)
+    });
+    before - observations.len()
+}
+
 fn retrieval_added_evidence(
     tool: &str,
-    summary: &str,
+    page_content_present: bool,
     reference_count_before: usize,
     reference_count_after: usize,
 ) -> bool {
-    if reference_count_after > reference_count_before {
-        return true;
-    }
-    if tool == "wiki.read_page" {
-        return summary
-            .split_once('\n')
-            .is_some_and(|(_, content)| !content.trim().is_empty());
-    }
-    false
+    reference_count_after > reference_count_before
+        || (tool == "wiki.read_page" && page_content_present)
 }
 
 fn should_fallback_wiki_search(
@@ -3028,7 +3138,7 @@ fn build_agent_loop_user(
             out.push_str("- source.search: search raw source excerpts. This is the only retrieval tool permitted in faithful-source mode.\n");
         } else {
             out.push_str("- wiki.search: retrieve wiki pages for factual or topical questions.\n");
-            out.push_str("- wiki.read_page: read a specific wiki markdown page by path.\n");
+            out.push_str("- wiki.read_page: read a specific wiki markdown page by path; optional offset/maxChars count Unicode scalar values. A truncated result gives the next offset and SHA-256 revision; continue with that offset and expectedRevision. On revision change, discard prior slices and restart at offset 0 with the new expectedRevision from the error.\n");
             out.push_str("- source.search: search raw source snippets.\n");
             out.push_str("- graph.search: retrieve relationships, neighbors, backlinks, dependencies, and connections between entities. Prefer it for relational questions and query with concise entity or concept names.\n");
             out.push_str(
@@ -3445,6 +3555,8 @@ fn record_loop_tool_rejection(
         AgentEvent::tool_end(tool, Some(format!("rejected: {error}"))),
     );
     AgentObservation {
+        page_content_present: false,
+        page_path: None,
         tool: tool.to_string(),
         summary: format!("rejected: {error}"),
     }
@@ -3862,8 +3974,26 @@ fn fit_context_to_model(
     let user_budget = max_chars
         .saturating_sub(context.system.chars().count())
         .max(minimum_user_budget);
-    context.user = trim_chars(&context.user, user_budget);
+    context.user = trim_structured_prompt(&context.user, user_budget);
     context
+}
+
+fn trim_structured_prompt(value: &str, max_chars: usize) -> String {
+    if value.chars().count() <= max_chars || !value.contains('\n') {
+        return trim_chars(value, max_chars);
+    }
+    const OMISSION: &str = "\n...\n";
+    let omission_chars = OMISSION.chars().count();
+    if max_chars <= omission_chars {
+        return trim_chars(value, max_chars);
+    }
+    let retained = max_chars - omission_chars;
+    let head_chars = retained.div_ceil(2);
+    let tail_chars = retained - head_chars;
+    let head = value.chars().take(head_chars).collect::<String>();
+    let mut tail = value.chars().rev().take(tail_chars).collect::<Vec<_>>();
+    tail.reverse();
+    format!("{head}{OMISSION}{}", tail.into_iter().collect::<String>())
 }
 
 // Tool futures may include network I/O or blocking-pool filesystem scans.
@@ -4255,6 +4385,39 @@ mod tests {
 
         assert!(fitted.system.ends_with("..."));
         assert!(fitted.user.ends_with("..."));
+        assert!(fitted.system.chars().count() + fitted.user.chars().count() <= 8_000);
+    }
+
+    #[test]
+    fn fit_context_to_model_preserves_user_question_and_latest_observation() {
+        let context = BuiltAgentContext {
+            system: "system".repeat(100),
+            user: format!(
+                "ORIGINAL_QUESTION\n{}\nLATEST_PAGE_OBSERVATION",
+                "middle".repeat(2_000)
+            ),
+        };
+        let config = LlmConfig {
+            provider: "custom".to_string(),
+            api_key: String::new(),
+            model: "local".to_string(),
+            ollama_url: String::new(),
+            custom_endpoint: "http://127.0.0.1:11434/v1".to_string(),
+            azure_api_version: None,
+            azure_model_family: None,
+            api_mode: None,
+            reasoning: None,
+            max_tokens: None,
+            max_context_size: Some(8_000),
+            custom_headers: Default::default(),
+            streaming_enabled: None,
+        };
+
+        let fitted = fit_context_to_model(context, Some(&config));
+
+        assert!(fitted.user.starts_with("ORIGINAL_QUESTION"));
+        assert!(fitted.user.ends_with("LATEST_PAGE_OBSERVATION"));
+        assert!(fitted.user.contains("..."));
         assert!(fitted.system.chars().count() + fitted.user.chars().count() <= 8_000);
     }
 
@@ -4734,6 +4897,13 @@ mod tests {
     }
 
     #[test]
+    fn pending_page_continuation_can_finish_past_retrieval_budget() {
+        assert!(!should_finalize_agent_loop(false, 4, 4, true));
+        assert!(should_finalize_agent_loop(false, 4, 4, false));
+        assert!(should_finalize_agent_loop(true, 1, 4, true));
+    }
+
+    #[test]
     fn smart_retrieval_normalizes_equivalent_query_signatures() {
         let left = serde_json::json!({"query": "Agent,   Runtime!", "topK": 5});
         let right = serde_json::json!({"query": "agent runtime", "topK": 5});
@@ -4816,31 +4986,180 @@ mod tests {
     }
 
     #[test]
+    fn wiki_read_page_pagination_action_preserves_offset_and_changes_retrieval_identity() {
+        let runtime = AgentRuntime::new("p", "/tmp/unused-wiki-read-test", None, None, None, None);
+        let request = AgentChatRequest::default();
+        let action = parse_agent_loop_action(
+            r#"{"action":"tool","tool":"wiki.read_page","path":"wiki/long.md","offset":4000,"maxChars":2000,"expectedRevision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+        );
+        let input = runtime
+            .agent_loop_tool_input(&request, "wiki.read_page", &action)
+            .unwrap();
+        assert_eq!(input["offset"], 4_000);
+        assert_eq!(input["maxChars"], 2_000);
+        assert_eq!(input["expectedRevision"], "a".repeat(64));
+        let first_action = parse_agent_loop_action(
+            r#"{"action":"tool","tool":"wiki.read_page","path":"wiki/long.md"}"#,
+        );
+        let first = runtime
+            .agent_loop_tool_input(&request, "wiki.read_page", &first_action)
+            .unwrap();
+        assert_ne!(
+            retrieval_signature("wiki.read_page", &input, AgentRetrievalMode::Smart),
+            retrieval_signature("wiki.read_page", &first, AgentRetrievalMode::Smart),
+        );
+        let mut restarted = first.clone();
+        restarted["expectedRevision"] = serde_json::json!("b".repeat(64));
+        assert_ne!(
+            retrieval_signature("wiki.read_page", &restarted, AgentRetrievalMode::Smart),
+            retrieval_signature("wiki.read_page", &first, AgentRetrievalMode::Smart),
+        );
+        let mut uppercase_revision = input.clone();
+        uppercase_revision["expectedRevision"] = serde_json::json!("A".repeat(64));
+        assert_eq!(
+            retrieval_signature(
+                "wiki.read_page",
+                &uppercase_revision,
+                AgentRetrievalMode::Smart
+            ),
+            retrieval_signature("wiki.read_page", &input, AgentRetrievalMode::Smart),
+            "SHA-256 revisions are case-insensitive and must not bypass retrieval deduplication"
+        );
+    }
+
+    #[test]
+    fn wiki_read_page_pagination_observation_keeps_exact_content_and_continuation() {
+        let runtime = AgentRuntime::new("p", "/tmp/unused-wiki-read-test", None, None, None, None);
+        let content = format!("{}é", "x".repeat(3_999));
+        let summary = runtime
+            .record_loop_tool_success(
+                "wiki.read_page",
+                serde_json::json!({
+                    "path": "wiki/long.md", "content": content,
+                    "offset": 0, "totalChars": 4_020, "nextOffset": 4_000, "truncated": true,
+                    "revision": "a".repeat(64),
+                    "knowledgeContext": { "note": "graph-context ".repeat(500) },
+                }),
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &None,
+            )
+            .unwrap();
+        assert!(summary.contains(&content));
+        assert!(summary.contains("truncated=true"));
+        assert!(summary.contains(r#""offset":4000"#));
+        let rendered = render_observations(&[AgentObservation {
+            page_content_present: false,
+            page_path: Some("wiki/long.md".to_string()),
+            tool: "wiki.read_page".to_string(),
+            summary,
+        }]);
+        assert!(rendered.contains(&content));
+        assert!(rendered.contains(r#""offset":4000"#));
+        let tail = "\n\tFinal evidence: 末\n";
+        let final_summary = runtime
+            .record_loop_tool_success(
+                "wiki.read_page",
+                serde_json::json!({
+                    "path": "wiki/long.md", "content": tail,
+                    "offset": 4_000, "totalChars": 4_020, "nextOffset": null, "truncated": false,
+                    "revision": "a".repeat(64),
+                }),
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &None,
+            )
+            .unwrap();
+        assert!(final_summary.contains(tail));
+        assert!(final_summary.contains("truncated=false"));
+        assert!(!final_summary.contains("Continue with"));
+    }
+
+    #[test]
+    fn revision_change_discards_only_stale_slices_for_the_same_page() {
+        let mut observations = vec![
+            AgentObservation {
+                page_content_present: true,
+                page_path: Some("wiki/a.md".to_string()),
+                tool: "wiki.read_page".to_string(),
+                summary: "read wiki/a.md\nold slice".to_string(),
+            },
+            AgentObservation {
+                page_content_present: true,
+                page_path: Some("wiki/b.md".to_string()),
+                tool: "wiki.read_page".to_string(),
+                summary: "read wiki/b.md\nindependent evidence".to_string(),
+            },
+        ];
+        let changed = AgentObservation {
+            page_content_present: false,
+            page_path: Some("wiki/a.md".to_string()),
+            tool: "wiki.read_page".to_string(),
+            summary: "failed: wiki.read_page revision changed; discard prior slices".to_string(),
+        };
+
+        assert_eq!(discard_stale_page_slices(&mut observations, &changed), 1);
+        assert_eq!(observations.len(), 1);
+        assert_eq!(observations[0].page_path.as_deref(), Some("wiki/b.md"));
+    }
+
+    #[tokio::test]
+    async fn wiki_empty_or_final_whitespace_has_no_evidence_but_truncated_whitespace_advances() {
+        let root = temp_project("wiki-eof-evidence");
+        fs::create_dir_all(root.join("wiki")).unwrap();
+        fs::write(root.join("wiki/empty.md"), "").unwrap();
+        let runtime = AgentRuntime::new("p", root.to_string_lossy(), None, None, None, None);
+        let value = tools::BuiltinToolRegistry
+            .execute(
+                "wiki.read_page",
+                serde_json::json!({ "path": "wiki/empty.md" }),
+                runtime.tool_context(),
+            )
+            .await
+            .unwrap();
+        let page_content_present = wiki_page_result_has_content("wiki.read_page", &value);
+        let summary = runtime
+            .record_loop_tool_success(
+                "wiki.read_page",
+                value,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &None,
+            )
+            .unwrap();
+        assert!(summary.contains("Page range: 0..0"));
+        assert!(!retrieval_added_evidence(
+            "wiki.read_page",
+            page_content_present,
+            1,
+            1
+        ));
+        assert!(!wiki_page_result_has_content(
+            "wiki.read_page",
+            &serde_json::json!({ "content": "\n \t", "revision": "metadata" }),
+        ));
+        assert!(wiki_page_result_has_content(
+            "wiki.read_page",
+            &serde_json::json!({
+                "content": "\n \t",
+                "revision": "metadata",
+                "nextOffset": 4_000,
+                "truncated": true,
+            }),
+        ));
+        assert!(wiki_page_result_has_content(
+            "wiki.read_page",
+            &serde_json::json!({ "content": "Beleg: 末" }),
+        ));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn smart_retrieval_counts_page_reads_but_not_repeated_searches_as_new_evidence() {
-        assert!(retrieval_added_evidence(
-            "wiki.search",
-            "1 result(s), 1 new",
-            0,
-            1
-        ));
-        assert!(!retrieval_added_evidence(
-            "wiki.search",
-            "1 result(s), 0 new",
-            1,
-            1
-        ));
-        assert!(retrieval_added_evidence(
-            "wiki.read_page",
-            "read wiki/a.md\npage content",
-            1,
-            1
-        ));
-        assert!(!retrieval_added_evidence(
-            "wiki.read_page",
-            "read wiki/a.md\n",
-            1,
-            1
-        ));
+        assert!(retrieval_added_evidence("wiki.search", false, 0, 1));
+        assert!(!retrieval_added_evidence("wiki.search", false, 1, 1));
+        assert!(retrieval_added_evidence("wiki.read_page", true, 1, 1));
+        assert!(!retrieval_added_evidence("wiki.read_page", false, 1, 1));
     }
 
     #[test]
@@ -4856,6 +5175,8 @@ mod tests {
         let user = build_agent_final_user(
             "question",
             &[AgentObservation {
+                page_content_present: false,
+                page_path: None,
                 tool: "wiki.search".to_string(),
                 summary: "2 results".to_string(),
             }],
@@ -4873,6 +5194,8 @@ mod tests {
             &AgentChatRequest::default(),
             &[],
             &[AgentObservation {
+                page_content_present: false,
+                page_path: None,
                 tool: "workspace.write_file".to_string(),
                 summary: "wrote agent-workspace/article.md (1024 bytes)".to_string(),
             }],
@@ -5234,6 +5557,8 @@ mod tests {
     #[test]
     fn agent_loop_observations_include_tool_names() {
         let text = render_observations(&[AgentObservation {
+            page_content_present: false,
+            page_path: None,
             tool: "shell.exec".to_string(),
             summary: "created report.html".to_string(),
         }]);
@@ -5262,6 +5587,8 @@ mod tests {
     #[test]
     fn shell_approval_observation_ends_current_loop_turn() {
         let observation = AgentObservation {
+            page_content_present: false,
+            page_path: None,
             tool: SHELL_APPROVAL_REQUIRED_OBSERVATION.to_string(),
             summary: "The Agent needs approval before it can run this command".to_string(),
         };
