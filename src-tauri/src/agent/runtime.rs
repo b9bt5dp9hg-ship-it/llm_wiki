@@ -4410,6 +4410,7 @@ mod tests {
             max_tokens: None,
             max_context_size: Some(8_000),
             custom_headers: Default::default(),
+            extra_request_body: Default::default(),
             streaming_enabled: None,
         };
 
