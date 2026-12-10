@@ -22,6 +22,7 @@ import { getProjectPathById } from "@/lib/project-identity"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { getTaskLlmConfig } from "@/lib/llm-task-routing"
 import { executeMerge } from "@/lib/dedup-runner"
+import { USAGE_LIMIT_AUTO_RESUME_MS, isUsageLimitError } from "@/lib/usage-limit"
 import type { DuplicateGroup } from "@/lib/dedup"
 
 // ── Types ─────────────────────────────────────────────────────────────────
@@ -49,6 +50,29 @@ let restoredPausedTaskIds = new Set<string>()
 let currentProjectId = ""
 let currentProjectPath = ""
 let currentAbortController: AbortController | null = null
+/** Set after a provider usage-limit error: no task starts until the timer
+ * below fires (or the user resumes / retries manually). */
+let usageLimitPaused = false
+let usageLimitResumeTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearUsageLimitPause(): void {
+  usageLimitPaused = false
+  if (usageLimitResumeTimer) {
+    clearTimeout(usageLimitResumeTimer)
+    usageLimitResumeTimer = null
+  }
+}
+
+function scheduleUsageLimitAutoResume(projectId: string): void {
+  if (usageLimitResumeTimer) return
+  usageLimitResumeTimer = setTimeout(() => {
+    usageLimitResumeTimer = null
+    if (currentProjectId !== projectId) return
+    usageLimitPaused = false
+    console.log("[Dedup Queue] Auto-resuming after provider usage limit pause")
+    processNext(projectId)
+  }, USAGE_LIMIT_AUTO_RESUME_MS)
+}
 
 // ── Persistence ───────────────────────────────────────────────────────────
 
@@ -159,6 +183,7 @@ export async function retryTask(taskId: string): Promise<void> {
   if (task.projectId !== currentProjectId) return
 
   restoredPausedTaskIds.delete(task.id)
+  clearUsageLimitPause()
   task.status = "pending"
   task.error = null
   task.retryCount = 0
@@ -169,6 +194,7 @@ export async function retryTask(taskId: string): Promise<void> {
 /** Resume merge tasks restored from disk during project open. */
 export function resumeProcessing(): void {
   restoredPausedTaskIds.clear()
+  clearUsageLimitPause()
   if (currentProjectId) processNext(currentProjectId)
 }
 
@@ -229,6 +255,7 @@ export function clearQueueState(): void {
   }
   queue = []
   restoredPausedTaskIds.clear()
+  clearUsageLimitPause()
   processing = false
   currentProjectId = ""
   currentProjectPath = ""
@@ -261,6 +288,7 @@ export async function pauseQueue(): Promise<void> {
 
   queue = []
   restoredPausedTaskIds.clear()
+  clearUsageLimitPause()
   currentProjectId = ""
   currentProjectPath = ""
 }
@@ -277,6 +305,7 @@ export async function restoreQueue(
   const pp = normalizePath(projectPath)
   queue = []
   restoredPausedTaskIds.clear()
+  clearUsageLimitPause()
   processing = false
   currentAbortController = null
   currentProjectId = projectId
@@ -323,6 +352,7 @@ const MAX_RETRIES = 3
 
 async function processNext(projectId: string): Promise<void> {
   if (processing) return
+  if (usageLimitPaused) return
   if (currentProjectId !== projectId) return
 
   const next = queue.find((t) =>
@@ -383,6 +413,23 @@ async function processNext(projectId: string): Promise<void> {
     if (currentProjectId !== projectId) return
     currentAbortController = null
     const message = err instanceof Error ? err.message : String(err)
+
+    if (isUsageLimitError(message)) {
+      // The provider is out of quota for now (rate / weekly / credits
+      // limit): keep the task pending without spending a retry and wait
+      // instead of failing the whole queue within seconds.
+      next.status = "pending"
+      next.error = `Paused after provider usage limit: ${message}`
+      usageLimitPaused = true
+      scheduleUsageLimitAutoResume(projectId)
+      console.log(
+        `[Dedup Queue] Paused after provider usage limit; will retry automatically in ${Math.round(USAGE_LIMIT_AUTO_RESUME_MS / 60000)} minutes: ${message}`,
+      )
+      await saveQueue(pp)
+      processing = false
+      return
+    }
+
     next.retryCount++
     next.error = message
 

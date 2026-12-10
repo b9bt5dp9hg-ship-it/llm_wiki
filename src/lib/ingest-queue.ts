@@ -6,6 +6,7 @@ import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { getTaskLlmConfig } from "@/lib/llm-task-routing"
 import { IngestCommitCoordinator } from "@/lib/ingest-commit-coordinator"
 import { clampUserConcurrency } from "@/lib/concurrency-limits"
+import { USAGE_LIMIT_AUTO_RESUME_MS, isUsageLimitError } from "@/lib/usage-limit"
 
 // ── Types ─────────────────────────────────────────────────────────────────
 
@@ -1145,7 +1146,6 @@ export async function restoreQueue(
 // ── Processing ────────────────────────────────────────────────────────────
 
 const MAX_RETRIES = 3
-const USAGE_LIMIT_AUTO_RESUME_MS = 15 * 60 * 1000
 let usageLimitResumeTimer: ReturnType<typeof setTimeout> | null = null
 
 function clearUsageLimitAutoResume(): void {
@@ -1153,10 +1153,6 @@ function clearUsageLimitAutoResume(): void {
     clearTimeout(usageLimitResumeTimer)
     usageLimitResumeTimer = null
   }
-}
-
-function isUsageLimitError(message: string): boolean {
-  return /\b429\b|rate[_\s-]*limit|usage\s+limit|quota|too many requests/i.test(message)
 }
 
 function scheduleUsageLimitAutoResume(projectId: string): void {
