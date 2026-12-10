@@ -28,6 +28,24 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.6.14",
+    date: "2026-12-10",
+    highlights: {
+      en: [
+        "Ingest and merge queues now pause and resume automatically when the Claude CLI reports a weekly, daily or session limit or spent usage credits (and on API overload), instead of marking every task as failed.",
+      ],
+      zh: [
+        "当 Claude CLI 提示每周、每日或会话额度已用完、用量额度耗尽（或 API 过载）时，Ingest 与合并队列现在会自动暂停并稍后恢复，不再把所有任务标记为失败。",
+      ],
+      it: [
+        "Le code di Ingest e di unione ora si mettono in pausa e riprendono automaticamente quando la CLI di Claude segnala il limite settimanale, giornaliero o di sessione oppure crediti d'uso esauriti (o sovraccarico dell'API), invece di segnare tutte le attivita come non riuscite.",
+      ],
+      ru: [
+        "Очереди Ingest и слияния теперь автоматически приостанавливаются и возобновляются, когда Claude CLI сообщает о недельном, дневном или сессионном лимите, исчерпанных кредитах использования (или перегрузке API), вместо того чтобы помечать все задачи как неудачные.",
+      ],
+    },
+  },
+  {
     version: "0.6.13",
     date: "2026-10-21",
     highlights: {
