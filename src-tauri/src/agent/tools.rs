@@ -13,6 +13,7 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::task::JoinHandle;
@@ -29,6 +30,7 @@ use super::workspace::{agent_workspace_path, AGENT_WORKSPACE_DIR};
 // the UI: API and MCP callers can invoke the same tools without going through
 // React components.
 const MAX_READ_PAGE_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_READ_PAGE_CHARS: usize = 4_000;
 const MAX_WRITE_PAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_WORKSPACE_WRITE_BYTES: usize = 2 * 1024 * 1024;
 // Rollback snapshots are sent to the trusted desktop UI only for the current
@@ -162,6 +164,14 @@ impl ToolRegistry for BuiltinToolRegistry {
                         .filter(|path| !path.is_empty())
                         .ok_or_else(|| "wiki.read_page requires path".to_string())?;
                     let content = read_wiki_page(context.project_path, path)?;
+                    let offset = read_page_integer(&input, "offset", 0)?;
+                    let revision = format!("{:x}", Sha256::digest(content.as_bytes()));
+                    require_read_page_revision(&revision, offset, &input)?;
+                    let page = wiki_page_slice(
+                        &content,
+                        offset,
+                        read_page_integer(&input, "maxChars", MAX_READ_PAGE_CHARS)?,
+                    )?;
                     let normalized_path = normalize_rel_path(path);
                     let mut knowledge_context = build_knowledge_context_index(context.project_path)
                         .remove(&normalized_path);
@@ -172,7 +182,12 @@ impl ToolRegistry for BuiltinToolRegistry {
                     );
                     serde_json::to_value(json!({
                         "path": path,
-                        "content": content,
+                        "content": page.content,
+                        "revision": revision,
+                        "offset": page.offset,
+                        "totalChars": page.total_chars,
+                        "nextOffset": page.next_offset,
+                        "truncated": page.next_offset.is_some(),
                         "knowledgeContext": knowledge_context,
                     }))
                     .map_err(|err| format!("Failed to serialize wiki.read_page result: {err}"))
@@ -448,11 +463,16 @@ pub fn builtin_tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "wiki.read_page".to_string(),
-            description: "Read a project wiki markdown page by project-relative path.".to_string(),
+            description: "Read a project wiki markdown page by project-relative path. Optional offset and maxChars count Unicode scalar values in the original markdown, not bytes. If truncated is true, continue with nextOffset and expectedRevision set to the returned SHA-256 revision. All nonzero offsets require expectedRevision. A revision mismatch rejects the read: discard prior slices and restart at offset 0 with the current revision from the error. Null nextOffset marks the end of the page.".to_string(),
             effects: vec![ToolEffect::Read],
             parameters: Some(serde_json::json!({
                 "type": "object",
-                "properties": { "path": { "type": "string" } },
+                "properties": {
+                    "path": { "type": "string" },
+                    "offset": { "type": "integer", "minimum": 0, "default": 0 },
+                    "expectedRevision": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$", "description": "SHA-256 revision returned by the first read; required when offset is nonzero." },
+                    "maxChars": { "type": "integer", "minimum": 1, "maximum": MAX_READ_PAGE_CHARS, "default": MAX_READ_PAGE_CHARS }
+                },
                 "required": ["path"]
             })),
         },
@@ -2425,20 +2445,113 @@ fn extract_frontmatter_list(content: &str, key: &str) -> Vec<String> {
     Vec::new()
 }
 
+fn read_page_integer(input: &Value, key: &str, default: usize) -> Result<usize, String> {
+    match input.get(key).filter(|value| !value.is_null()) {
+        None => Ok(default),
+        Some(value) => value
+            .as_u64()
+            .and_then(|number| usize::try_from(number).ok())
+            .ok_or_else(|| format!("wiki.read_page {key} must be a nonnegative integer")),
+    }
+}
+
+fn require_read_page_revision(revision: &str, offset: usize, input: &Value) -> Result<(), String> {
+    let expected = match input
+        .get("expectedRevision")
+        .filter(|value| !value.is_null())
+    {
+        None => None,
+        Some(Value::String(value))
+            if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        {
+            Some(value.as_str())
+        }
+        Some(_) => {
+            return Err(
+                "wiki.read_page expectedRevision must be a 64-character SHA-256 hex string"
+                    .to_string(),
+            );
+        }
+    };
+    if offset > 0 && expected.is_none() {
+        return Err(format!(
+            "wiki.read_page continuation requires expectedRevision from the first read; discard prior slices and restart at offset 0 with expectedRevision \"{revision}\""
+        ));
+    }
+    if expected.is_some_and(|value| !value.eq_ignore_ascii_case(revision)) {
+        return Err(format!(
+            "wiki.read_page revision changed; discard prior slices and restart at offset 0 with expectedRevision \"{revision}\""
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct WikiPageSlice {
+    content: String,
+    offset: usize,
+    total_chars: usize,
+    next_offset: Option<usize>,
+}
+
+fn wiki_page_slice(
+    content: &str,
+    offset: usize,
+    max_chars: usize,
+) -> Result<WikiPageSlice, String> {
+    if !(1..=MAX_READ_PAGE_CHARS).contains(&max_chars) {
+        return Err(format!(
+            "wiki.read_page maxChars must be between 1 and {MAX_READ_PAGE_CHARS}"
+        ));
+    }
+    let total_chars = content.chars().count();
+    if offset > total_chars {
+        return Err(format!(
+            "wiki.read_page offset {offset} exceeds totalChars {total_chars}"
+        ));
+    }
+    // Keep offsets in the original text. Collapsing whitespace or using byte
+    // indices would skip evidence or split UTF-8 when following nextOffset.
+    let excerpt: String = content.chars().skip(offset).take(max_chars).collect();
+    let end = offset + excerpt.chars().count();
+    Ok(WikiPageSlice {
+        content: excerpt,
+        offset,
+        total_chars,
+        next_offset: (end < total_chars).then_some(end),
+    })
+}
+
 pub fn read_wiki_page(project_path: &str, rel_path: &str) -> Result<String, String> {
     let rel = normalize_rel_path(rel_path);
     if !is_public_read_rel(&rel) || !rel.to_ascii_lowercase().starts_with("wiki/") {
         return Err("wiki.read_page path must stay under wiki/".to_string());
     }
     let path = safe_project_join(project_path, &rel)?;
-    let meta = fs::metadata(&path).map_err(|err| format!("Failed to read page metadata: {err}"))?;
+    let mut file =
+        fs::File::open(&path).map_err(|err| format!("Failed to read page metadata: {err}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|err| format!("Failed to read page metadata: {err}"))?;
     if !meta.is_file() {
         return Err("wiki.read_page path is not a file".to_string());
     }
-    if meta.len() as usize > MAX_READ_PAGE_BYTES {
+    read_wiki_page_contents(&mut file, meta.len())
+}
+
+fn read_wiki_page_contents(reader: &mut impl Read, metadata_len: u64) -> Result<String, String> {
+    if metadata_len > MAX_READ_PAGE_BYTES as u64 {
         return Err("wiki.read_page file is too large".to_string());
     }
-    fs::read_to_string(path).map_err(|err| format!("Failed to read wiki page: {err}"))
+    let mut bytes = Vec::with_capacity(metadata_len as usize);
+    reader
+        .take(MAX_READ_PAGE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("Failed to read wiki page: {err}"))?;
+    if bytes.len() > MAX_READ_PAGE_BYTES {
+        return Err("wiki.read_page file is too large".to_string());
+    }
+    String::from_utf8(bytes).map_err(|err| format!("Failed to read wiki page: {err}"))
 }
 
 pub fn search_graph(
@@ -2989,6 +3102,269 @@ mod tests {
         assert_eq!(beta_context.tags, vec!["linked"]);
         assert_eq!(beta_context.backlinks, vec!["wiki/entities/alpha.md"]);
 
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn wiki_read_page_pagination_reaches_unicode_tail_without_losing_characters() {
+        let root = std::env::temp_dir().join(format!("llm-wiki-read-page-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join("wiki")).unwrap();
+        let first = format!("{}é", "x".repeat(3_999));
+        let tail = "👩🏽‍⚖️\n\tFinal evidence: 19.06.2023.\n";
+        let original = format!("{first}{tail}");
+        fs::write(root.join("wiki/long.md"), &original).unwrap();
+        let registry = BuiltinToolRegistry;
+        let context = ToolContext {
+            project_path: root.to_str().unwrap(),
+            embedding_config: None,
+            web_search_config: None,
+            anytxt_config: None,
+        };
+
+        let read = registry
+            .execute(
+                "wiki.read_page",
+                json!({ "path": "wiki/long.md" }),
+                context.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read["content"], first);
+        assert_eq!(read["offset"], 0);
+        assert_eq!(read["totalChars"], original.chars().count());
+        assert_eq!(read["nextOffset"], 4_000);
+        assert_eq!(read["truncated"], true);
+        let next = registry
+            .execute(
+                "wiki.read_page",
+                json!({ "path": "wiki/long.md", "offset": read["nextOffset"], "expectedRevision": read["revision"] }),
+                context,
+            )
+            .await
+            .unwrap();
+        assert_eq!(next["content"], tail);
+        assert_eq!(next["offset"], 4_000);
+        assert_eq!(next["truncated"], false);
+        assert!(next["nextOffset"].is_null());
+        assert_eq!(
+            format!(
+                "{}{}",
+                read["content"].as_str().unwrap(),
+                next["content"].as_str().unwrap()
+            ),
+            original
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn wiki_read_page_pagination_validates_ranges_and_reports_eof() {
+        let root = std::env::temp_dir().join(format!("llm-wiki-read-range-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join("wiki")).unwrap();
+        fs::write(root.join("wiki/a.md"), "Aéß🙂\n末").unwrap();
+        let registry = BuiltinToolRegistry;
+        let context = ToolContext {
+            project_path: root.to_str().unwrap(),
+            embedding_config: None,
+            web_search_config: None,
+            anytxt_config: None,
+        };
+        let read = registry
+            .execute(
+                "wiki.read_page",
+                json!({ "path": "wiki/a.md", "offset": 2, "maxChars": 3, "expectedRevision": format!("{:x}", Sha256::digest("Aéß🙂\n末".as_bytes())) }),
+                context.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(read["content"], "ß🙂\n");
+        assert_eq!(read["nextOffset"], 5);
+        assert_eq!(read["totalChars"], 6);
+        let eof = registry
+            .execute(
+                "wiki.read_page",
+                json!({ "path": "wiki/a.md", "offset": 6, "expectedRevision": read["revision"] }),
+                context.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(eof["content"], "");
+        assert_eq!(eof["truncated"], false);
+        assert!(eof["nextOffset"].is_null());
+        let beyond_eof = registry
+            .execute(
+                "wiki.read_page",
+                json!({ "path": "wiki/a.md", "offset": 7, "expectedRevision": read["revision"] }),
+                context.clone(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(beyond_eof, "wiki.read_page offset 7 exceeds totalChars 6");
+        for (invalid, expected_error) in [
+            (
+                json!({ "path": "wiki/a.md", "offset": -1 }),
+                "wiki.read_page offset must be a nonnegative integer",
+            ),
+            (
+                json!({ "path": "wiki/a.md", "maxChars": 0 }),
+                "wiki.read_page maxChars must be between 1 and 4000",
+            ),
+            (
+                json!({ "path": "wiki/a.md", "maxChars": 4_001 }),
+                "wiki.read_page maxChars must be between 1 and 4000",
+            ),
+            (
+                json!({ "path": "wiki/a.md", "maxChars": "3" }),
+                "wiki.read_page maxChars must be a nonnegative integer",
+            ),
+        ] {
+            let error = registry
+                .execute("wiki.read_page", invalid, context.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(error, expected_error);
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn wiki_read_page_enforces_two_mibibyte_limit_in_bytes() {
+        let root = std::env::temp_dir().join(format!("llm-wiki-read-limit-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join("wiki")).unwrap();
+        let exact_ascii = "x".repeat(MAX_READ_PAGE_BYTES);
+        fs::write(root.join("wiki/exact-ascii.md"), &exact_ascii).unwrap();
+        assert_eq!(
+            read_wiki_page(root.to_str().unwrap(), "wiki/exact-ascii.md").unwrap(),
+            exact_ascii
+        );
+
+        fs::write(
+            root.join("wiki/oversized-ascii.md"),
+            "x".repeat(MAX_READ_PAGE_BYTES + 1),
+        )
+        .unwrap();
+        assert_eq!(
+            read_wiki_page(root.to_str().unwrap(), "wiki/oversized-ascii.md").unwrap_err(),
+            "wiki.read_page file is too large"
+        );
+
+        let exact_unicode = "é".repeat(MAX_READ_PAGE_BYTES / "é".len());
+        assert_eq!(exact_unicode.len(), MAX_READ_PAGE_BYTES);
+        fs::write(root.join("wiki/exact-unicode.md"), &exact_unicode).unwrap();
+        assert_eq!(
+            read_wiki_page(root.to_str().unwrap(), "wiki/exact-unicode.md").unwrap(),
+            exact_unicode
+        );
+
+        fs::write(
+            root.join("wiki/oversized-unicode.md"),
+            format!("{exact_unicode}é"),
+        )
+        .unwrap();
+        assert_eq!(
+            read_wiki_page(root.to_str().unwrap(), "wiki/oversized-unicode.md").unwrap_err(),
+            "wiki.read_page file is too large"
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn wiki_read_page_stream_limit_wins_over_stale_small_metadata() {
+        let mut reader = std::io::Cursor::new(vec![b'x'; MAX_READ_PAGE_BYTES + 1]);
+        assert_eq!(
+            read_wiki_page_contents(&mut reader, 1).unwrap_err(),
+            "wiki.read_page file is too large"
+        );
+    }
+
+    #[test]
+    fn wiki_read_page_tool_schema_declares_pagination_contract() {
+        let spec = builtin_tool_specs()
+            .into_iter()
+            .find(|spec| spec.name == "wiki.read_page")
+            .expect("wiki.read_page spec");
+        let parameters = spec.parameters.expect("wiki.read_page parameters");
+        assert_eq!(parameters["required"], json!(["path"]));
+        assert_eq!(parameters["properties"]["offset"]["minimum"], 0);
+        assert_eq!(parameters["properties"]["offset"]["default"], 0);
+        assert_eq!(parameters["properties"]["maxChars"]["minimum"], 1);
+        assert_eq!(
+            parameters["properties"]["maxChars"]["maximum"],
+            MAX_READ_PAGE_CHARS
+        );
+        assert_eq!(
+            parameters["properties"]["maxChars"]["default"],
+            MAX_READ_PAGE_CHARS
+        );
+        assert_eq!(
+            parameters["properties"]["expectedRevision"]["pattern"],
+            "^[0-9a-fA-F]{64}$"
+        );
+    }
+
+    #[tokio::test]
+    async fn wiki_read_page_rejects_changed_revisions_and_allows_explicit_restart() {
+        let root = std::env::temp_dir().join(format!("llm-wiki-read-revision-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join("wiki")).unwrap();
+        fs::write(root.join("wiki/a.md"), "AAAABBBB").unwrap();
+        let registry = BuiltinToolRegistry;
+        let context = ToolContext {
+            project_path: root.to_str().unwrap(),
+            embedding_config: None,
+            web_search_config: None,
+            anytxt_config: None,
+        };
+        let first = registry
+            .execute(
+                "wiki.read_page",
+                json!({ "path": "wiki/a.md", "maxChars": 4 }),
+                context.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first["revision"].as_str().unwrap().len(), 64);
+        let missing = registry
+            .execute(
+                "wiki.read_page",
+                json!({ "path": "wiki/a.md", "offset": 4 }),
+                context.clone(),
+            )
+            .await
+            .unwrap_err();
+        assert!(missing.contains("requires expectedRevision"));
+        // A same-length rewrite must be detected even though totalChars stays unchanged.
+        fs::write(root.join("wiki/a.md"), "ZZZZYYYY").unwrap();
+        let changed = registry
+            .execute(
+                "wiki.read_page",
+                json!({ "path": "wiki/a.md", "offset": 4, "expectedRevision": first["revision"] }),
+                context.clone(),
+            )
+            .await
+            .unwrap_err();
+        let current_revision = format!("{:x}", Sha256::digest(b"ZZZZYYYY"));
+        assert!(changed.contains("revision changed"));
+        assert!(changed.contains("discard prior slices"));
+        assert!(changed.contains(&current_revision));
+        let restarted = registry
+            .execute(
+                "wiki.read_page",
+                json!({ "path": "wiki/a.md", "offset": 0, "expectedRevision": current_revision }),
+                context.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(restarted["content"], "ZZZZYYYY");
+        for expected in [json!(null), json!(17), json!(""), json!("bad")] {
+            assert!(registry
+                .execute(
+                    "wiki.read_page",
+                    json!({ "path": "wiki/a.md", "offset": 4, "expectedRevision": expected }),
+                    context.clone(),
+                )
+                .await
+                .is_err());
+        }
         let _ = fs::remove_dir_all(root);
     }
 

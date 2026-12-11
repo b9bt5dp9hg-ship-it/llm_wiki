@@ -222,6 +222,7 @@ class EngineTests(unittest.TestCase):
              patch("codex_search_bridge.selectors.DefaultSelector", return_value=selector), \
              patch("codex_search_bridge.os.read", side_effect=chunks), \
              patch("codex_search_bridge.os.killpg") as kill, \
+             patch("codex_search_bridge._descendant_pids", return_value=set()), \
              patch("codex_search_bridge.time.monotonic", side_effect=clock if isinstance(clock, list) else None,
                    return_value=clock if not isinstance(clock, list) else 0):
             try:
