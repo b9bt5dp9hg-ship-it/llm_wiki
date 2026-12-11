@@ -510,10 +510,32 @@ describe("review-store open-item dedupe (same type + overlapping affectedPages)"
     expect(items.map((i) => i.title)).toEqual(["A", "C"])
   })
 
-  it("applies to addItem (single) as well", () => {
+  it("leaves the single, user-initiated addItem alone (distinct lint findings must not vanish)", () => {
     useReviewStore.getState().addItem(makeInput({ type: "confirm", title: "A", affectedPages: ["x.md"] }))
     useReviewStore.getState().addItem(makeInput({ type: "confirm", title: "B", affectedPages: ["x.md"] }))
-    expect(useReviewStore.getState().items).toHaveLength(1)
+    expect(useReviewStore.getState().items).toHaveLength(2)
+  })
+
+  it("merges the options of a folded variant by action, without duplicates", () => {
+    useReviewStore.getState().addItems([
+      makeInput({
+        type: "suggestion",
+        title: "A",
+        affectedPages: ["x.md"],
+        options: [{ label: "Open", action: "open:x" }, { label: "Skip", action: "Skip" }],
+      }),
+    ])
+    useReviewStore.getState().addItems([
+      makeInput({
+        type: "suggestion",
+        title: "B",
+        affectedPages: ["x.md", "y.md"],
+        options: [{ label: "Create Page", action: "Create Page" }, { label: "Skip", action: "Skip" }],
+      }),
+    ])
+    const items = useReviewStore.getState().items
+    expect(items).toHaveLength(1)
+    expect(items[0].options.map((o) => o.action)).toEqual(["open:x", "Skip", "Create Page"])
   })
 
   it("still bumps the generation counter when a variant is folded in", () => {
