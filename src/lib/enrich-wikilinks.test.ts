@@ -222,8 +222,11 @@ describe("enrichWithWikilinks — wiki index in the prompt is bounded", () => {
     await enrichWithWikilinks("/project", "/project/wiki/note.md", fakeLlmConfig())
 
     const systemMsg = mockStreamChat.mock.calls[0][1][0]
-    expect(systemMsg.content.length).toBeLessThan(32_000 + 4_000)
-    expect(fx.entities.filter((s) => !systemMsg.content.includes(`[[${s}]]`))).toEqual([])
-    expect(fx.concepts.filter((s) => !systemMsg.content.includes(`[[${s}]]`))).toEqual([])
+    // ChatMessage.content is `string | ContentBlock[]`; this prompt is plain text.
+    const system = typeof systemMsg.content === "string" ? systemMsg.content : ""
+    expect(system.length).toBeGreaterThan(0)
+    expect(system.length).toBeLessThan(32_000 + 4_000)
+    expect(fx.entities.filter((s) => !system.includes(`[[${s}]]`))).toEqual([])
+    expect(fx.concepts.filter((s) => !system.includes(`[[${s}]]`))).toEqual([])
   })
 })

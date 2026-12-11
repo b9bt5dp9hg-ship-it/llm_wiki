@@ -128,9 +128,19 @@ describe("wiki index in ingest prompts (Nachlass-sized index)", () => {
   const fx = buildNachlassLikeIndex()
   const sees = (prompt: string, slugs: string[]) => slugs.filter((s) => !prompt.includes(`[[${s}]]`))
 
-  it("analysis and generation prompts stay near the 32,000 character index budget", () => {
-    expect(buildAnalysisPrompt("", fx.text, "source").length).toBeLessThan(32_000 + 6_000)
-    expect(buildGenerationPrompt("", "", fx.text, "source.md").length).toBeLessThan(32_000 + 12_000)
+  it("the index adds at most its 32,000 character budget (plus its section header) to analysis and generation prompts", () => {
+    // Measure what the INDEX contributes: the same prompt without an index is
+    // the baseline. The fixed instruction text of these prompts is large
+    // (generation: ~12.5k chars) and not part of the index budget.
+    const header = 200 // "## Current Wiki Index (...)\n" heading + join newline
+    const analysisBase = buildAnalysisPrompt("", "", "source").length
+    const generationBase = buildGenerationPrompt("", "", "", "source.md").length
+    const analysisExtra = buildAnalysisPrompt("", fx.text, "source").length - analysisBase
+    const generationExtra = buildGenerationPrompt("", "", fx.text, "source.md").length - generationBase
+    expect(analysisExtra).toBeGreaterThan(20_000) // a real index section, not an empty one
+    expect(generationExtra).toBeGreaterThan(20_000)
+    expect(analysisExtra).toBeLessThanOrEqual(32_000 + header)
+    expect(generationExtra).toBeLessThanOrEqual(32_000 + header)
   })
 
   it("analysis, generation and chunk prompts list every entity and concept", () => {
