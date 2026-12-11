@@ -1683,6 +1683,35 @@ describe("ingest-queue — pause/resume processing", () => {
       vi.useRealTimers()
     }
   })
+
+  it("pauses instead of failing on the claude CLI weekly-limit message (incident 2026-11-29)", async () => {
+    vi.useFakeTimers()
+    try {
+      mockAutoIngest
+        .mockRejectedValueOnce(new Error(
+          "claude CLI exited with code 1 (no stderr). Captured stdout output that LLM Wiki couldn't parse — " +
+          "pasting it here so you can see what the CLI actually emitted:\n" +
+          "You've hit your weekly limit · resets Dec 1 at 6pm (Europe/Berlin) · out of usage credits",
+        ))
+        .mockResolvedValueOnce(["wiki/sources/only.md"])
+
+      await enqueueIngest(TEST_ID, "only.md")
+      await flushMicrotasks(10)
+
+      const pausedTask = getQueue().find((t) => t.sourcePath === "only.md")
+      expect(pausedTask?.status).toBe("pending")
+      expect(pausedTask?.retryCount).toBe(0)
+      expect(getQueueSummary().paused).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(15 * 60 * 1000)
+      await flushMicrotasks(10)
+
+      expect(mockAutoIngest).toHaveBeenCalledTimes(2)
+      expect(getQueue()).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 // ── cleanupWrittenFiles — centralized page cascade ─────────────────

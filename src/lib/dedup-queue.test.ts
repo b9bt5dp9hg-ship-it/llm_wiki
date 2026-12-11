@@ -204,6 +204,81 @@ describe("dedup-queue — retries", () => {
   })
 })
 
+describe("dedup-queue — provider usage limit", () => {
+  const MERGE_OK = {
+    canonicalContent: "",
+    canonicalPath: "",
+    rewrites: [],
+    pagesToDelete: [],
+    backup: [],
+  }
+  const WEEKLY_LIMIT =
+    "claude CLI exited with code 1 (no stderr). Captured stdout output that LLM Wiki couldn't parse — " +
+    "pasting it here so you can see what the CLI actually emitted:\n" +
+    "You've hit your weekly limit · resets Dec 1 at 6pm (Europe/Berlin) · out of usage credits"
+
+  it("pauses without burning retries and resumes 15 minutes later", async () => {
+    vi.useFakeTimers()
+    try {
+      mockExecuteMerge
+        .mockRejectedValueOnce(new Error(WEEKLY_LIMIT))
+        .mockResolvedValue(MERGE_OK)
+
+      await enqueueMerge(TEST_ID, makeGroup(["a", "b"]), "a")
+      await enqueueMerge(TEST_ID, makeGroup(["c", "d"]), "c")
+      await flushMicrotasks(40)
+
+      // First task hit the limit; the second one must not start while paused.
+      expect(mockExecuteMerge).toHaveBeenCalledTimes(1)
+      const tasks = getQueue()
+      expect(tasks).toHaveLength(2)
+      expect(tasks[0]).toMatchObject({ status: "pending", retryCount: 0 })
+      expect(tasks[0].error).toContain("Paused after provider usage limit")
+      expect(tasks[1].status).toBe("pending")
+
+      await vi.advanceTimersByTimeAsync(15 * 60 * 1000)
+      await flushMicrotasks(40)
+
+      expect(mockExecuteMerge).toHaveBeenCalledTimes(3)
+      expect(getQueue()).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("retryTask lifts the pause immediately", async () => {
+    vi.useFakeTimers()
+    try {
+      mockExecuteMerge
+        .mockRejectedValueOnce(new Error(WEEKLY_LIMIT))
+        .mockResolvedValue(MERGE_OK)
+
+      const id = await enqueueMerge(TEST_ID, makeGroup(["a", "b"]), "a")
+      await flushMicrotasks(40)
+      expect(mockExecuteMerge).toHaveBeenCalledTimes(1)
+      expect(getQueue()[0].retryCount).toBe(0)
+
+      await retryTask(id)
+      await flushMicrotasks(40)
+
+      expect(mockExecuteMerge).toHaveBeenCalledTimes(2)
+      expect(getQueue()).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("still fails permanent errors after MAX_RETRIES", async () => {
+    mockExecuteMerge.mockRejectedValue(new Error("Unexpected token < in JSON at position 429"))
+
+    await enqueueMerge(TEST_ID, makeGroup(["a", "b"]), "a")
+    await flushMicrotasks(40)
+
+    expect(mockExecuteMerge).toHaveBeenCalledTimes(3)
+    expect(getQueue()[0]).toMatchObject({ status: "failed", retryCount: 3 })
+  })
+})
+
 describe("dedup-queue — cancel / delete", () => {
   it("cancelTask removes a pending task before it runs", async () => {
     const d = createDeferred<void>()
