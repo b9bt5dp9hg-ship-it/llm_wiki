@@ -101,8 +101,8 @@ function mergeReviewItems(a: ReviewItem, b: ReviewItem): ReviewItem {
 // Verwaltungsgesellschaft mbH vs. GmbH" five times, "52 F 244/26 klären"
 // six times), so the title-derived id never matches and the queue fills
 // with look-alikes. A new, unresolved item therefore also folds into an
-// OPEN item of the same type whose affectedPages equal / contain / are
-// contained in its own. Resolved items, other types, items without pages
+// OPEN item of the same type whose affectedPages equal its own, or contain /
+// are contained in it (strict subset / superset only from two pages up). Resolved items, other types, items without pages
 // and `missing-page` items (their title IS the page to create) are never
 // touched by this rule. It applies to `addItems` (ingest output), not to
 // the single, user-initiated `addItem`.
@@ -111,6 +111,9 @@ function mergeReviewItems(a: ReviewItem, b: ReviewItem): ReviewItem {
 export const REVIEW_MERGED_DESCRIPTION_MAX_CHARS = 2000
 /** Upper bound for the merged searchQueries list. */
 export const REVIEW_MERGED_SEARCH_QUERIES_MAX = 8
+
+/** Smallest page set that may fold as a strict subset / superset. */
+const OPEN_DEDUPE_MIN_SUBSET_PAGES = 2
 
 const OPEN_DEDUPE_EXCLUDED_TYPES: ReadonlySet<ReviewItem["type"]> = new Set(["missing-page"])
 
@@ -133,7 +136,7 @@ function isSubset(small: Set<string>, big: Set<string>): boolean {
 /**
  * Index of the open item that `incoming` should fold into, or -1. Prefers
  * an identical page set, otherwise the oldest item in `items` order whose
- * pages contain / are contained in the incoming pages.
+ * pages contain / are contained in the incoming pages (smaller set >= 2).
  */
 function findOpenOverlap(
   items: ReviewItem[],
@@ -149,7 +152,14 @@ function findOpenOverlap(
     const have = pageSet(candidate.affectedPages)
     if (have.size === 0) continue
     if (have.size === wanted.size && isSubset(wanted, have)) return i
-    if (overlapping === -1 && (isSubset(wanted, have) || isSubset(have, wanted))) {
+    // Subset / superset only when the SMALLER set has at least two pages: a
+    // single shared page says too little ([a.md] would swallow every later
+    // [a.md, b.md, ...]). One-page sets fold only when identical (above).
+    if (
+      overlapping === -1
+      && Math.min(have.size, wanted.size) >= OPEN_DEDUPE_MIN_SUBSET_PAGES
+      && (isSubset(wanted, have) || isSubset(have, wanted))
+    ) {
       overlapping = i
     }
   }
