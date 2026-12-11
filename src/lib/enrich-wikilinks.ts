@@ -4,6 +4,7 @@ import { streamChat } from "./llm-client"
 import { useWikiStore, type LlmConfig } from "@/stores/wiki-store"
 import { buildLanguageDirective } from "./output-language"
 import { normalizePath } from "@/lib/path-utils"
+import { boundWikiIndexForPrompt } from "./wiki-index-prompt"
 
 /**
  * Lightweight post-save enrichment: ask LLM to add [[wikilinks]] to a saved wiki page.
@@ -74,7 +75,7 @@ export async function enrichWithWikilinks(
           "- If no terms should be linked, return `{\"links\": []}`.",
           "- Do NOT output preamble, explanations, or markdown fences — ONLY the JSON object.",
           "",
-          `## Wiki Index\n${index}`,
+          `## Wiki Index\n${boundWikiIndexForPrompt(index)}`,
         ].join("\n"),
       },
       {

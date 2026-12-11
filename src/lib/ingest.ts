@@ -48,6 +48,10 @@ import { computeContextBudget } from "@/lib/context-budget"
 import { refreshProjectFileTree } from "@/lib/project-file-tree-refresh"
 import { persistParsedMarkdown } from "@/lib/parsed-source-output"
 import { PROJECT_LOCAL_TERM_QUERY_RULES } from "@/lib/research-query-grounding"
+import { boundWikiIndexForPrompt } from "@/lib/wiki-index-prompt"
+
+// Kept as an export of this module: callers and tests import it from here.
+export { boundWikiIndexForPrompt }
 
 const LONG_SOURCE_MIN_BUDGET = 8_000
 const LONG_SOURCE_MAX_SINGLE_PASS_BUDGET = 300_000
@@ -63,7 +67,8 @@ const INGEST_ANALYSIS_TOKENS_MIN = 4_096
 const CONSERVATIVE_CHARS_PER_OUTPUT_TOKEN = 2
 const REVIEW_STAGE_MIN_SIGNAL_CHARS = 10_000
 const REVIEW_STAGE_MIN_FILE_BLOCKS = 4
-const WIKI_INDEX_PROMPT_MAX_CHARS = 32_000
+/** Upper bound for the index part of the review-suggestion prompt (chars). */
+const REVIEW_STAGE_INDEX_MAX_CHARS = 24_576
 const AGGREGATE_WIKI_PATHS = ["wiki/index.md", "wiki/overview.md", "wiki/log.md"] as const
 
 function appendSavedImageRefsForCaption(content: string, images: SavedImage[]): string {
@@ -2685,7 +2690,12 @@ export function buildReviewSuggestionPrompt(
 ): string {
   const { maxCtx } = computeContextBudget(maxContextSize)
   const sectionCap = Math.max(4_000, Math.floor(maxCtx * 0.15))
-  const indexCap = Math.max(3_000, Math.floor(sectionCap * 0.8))
+  // Scales with the context window, but never above REVIEW_STAGE_INDEX_MAX_CHARS:
+  // at a 1M char window the proportional value alone would be 120,000 chars.
+  const indexCap = Math.min(
+    REVIEW_STAGE_INDEX_MAX_CHARS,
+    Math.max(3_000, Math.floor(sectionCap * 0.8)),
+  )
   return [
     "You are identifying high-value follow-up research items for a personal wiki.",
     "Do not output chain-of-thought, hidden reasoning, or explanatory preamble.",
@@ -3008,23 +3018,6 @@ export function splitSourceIntoSemanticChunks(
 function trimLongText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text
   return `${text.slice(0, maxChars).trimEnd()}\n\n[...trimmed for prompt budget...]`
-}
-
-export function boundWikiIndexForPrompt(
-  index: string,
-  maxChars = WIKI_INDEX_PROMPT_MAX_CHARS,
-): string {
-  const safeMax = Math.max(1_000, Math.floor(maxChars))
-  if (index.length <= safeMax) return index
-  const marker = "\n\n[...middle of wiki index omitted for prompt budget...]\n\n"
-  const available = Math.max(1, safeMax - marker.length)
-  const headLength = Math.floor(available * 0.6)
-  const tailLength = available - headLength
-  const rawHead = index.slice(0, headLength)
-  const rawTail = index.slice(-tailLength)
-  const head = (rawHead.includes("\n") ? rawHead.replace(/\n[^\n]*$/, "") : rawHead).trimEnd()
-  const tail = (rawTail.includes("\n") ? rawTail.replace(/^[^\n]*\n?/, "") : rawTail).trimStart()
-  return `${head}${marker}${tail}`
 }
 
 function trimInlineStatus(text: string, maxChars = 240): string {

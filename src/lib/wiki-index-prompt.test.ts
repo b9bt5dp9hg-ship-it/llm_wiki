@@ -52,7 +52,8 @@ describe("wiki index prompt — section-aware compaction (Nachlass-sized index)"
     const bounded = boundWikiIndexForPrompt(fx.text)
     expect(bounded).not.toContain(" — ")
     expect(bounded).not.toContain("Beschreibung")
-    expect(bounded).not.toContain("Nachtrag")
+    expect(bounded).not.toContain("[[nachtrag")
+    expect(bounded).not.toContain("[[journal")
     for (const line of bounded.split("\n")) {
       if (line.startsWith("- ")) expect(line).toMatch(/^- \[\[[^\]]+\]\]$/)
     }

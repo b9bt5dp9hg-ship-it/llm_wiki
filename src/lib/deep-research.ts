@@ -12,6 +12,7 @@ import { refreshProjectFileTree } from "@/lib/project-file-tree-refresh"
 import { useReviewStore } from "@/stores/review-store"
 import { stripBodyWikilinkPathPrefixes } from "./page-merge"
 import { normalizeMalformedWikilinks } from "./ingest-sanitize"
+import { boundWikiIndexForPrompt } from "./wiki-index-prompt"
 
 const MAX_RESEARCH_SOURCES = 20
 const MIN_RESEARCH_CONTENT_CHARS = 120
@@ -22,6 +23,36 @@ export interface ResearchSynthesisValidation {
   cleaned: string
   citedSourceIndexes: number[]
   error: string | null
+}
+
+/**
+ * System prompt for the Deep Research synthesis step. The wiki index is bounded
+ * (page names only): a Nachlass-sized index is 538k chars, 2.6x the default
+ * context window, and used to be sent whole.
+ */
+export function buildResearchSynthesisSystemPrompt(topic: string, wikiIndex: string): string {
+  return [
+    "You are a research assistant. Synthesize the collected research sources into a comprehensive wiki page.",
+    "",
+    buildLanguageDirective(topic),
+    "",
+    "## Cross-referencing (IMPORTANT)",
+    "- The wiki already has existing pages listed in the Wiki Index below.",
+    "- When your synthesis mentions an entity or concept that exists in the wiki, ALWAYS use [[wikilink]] syntax to link to it.",
+    "- For example, if the wiki has an entity 'anthropic', write [[anthropic]] when mentioning it.",
+    "- This is critical for connecting new research to existing knowledge in the graph.",
+    "",
+    "## Writing Rules",
+    "- Organize into clear sections with headings",
+    "- Cite sources using [N] notation",
+    "- Note contradictions or gaps",
+    "- Suggest additional sources worth finding",
+    "- Neutral, encyclopedic tone",
+    "",
+    wikiIndex
+      ? `## Existing Wiki Index (link to these pages with [[wikilink]])\n${boundWikiIndexForPrompt(wikiIndex)}`
+      : "",
+  ].filter(Boolean).join("\n")
 }
 
 export function buildResearchPageContent(
@@ -631,26 +662,7 @@ async function executeResearch(
       // no index yet
     }
 
-    const systemPrompt = [
-      "You are a research assistant. Synthesize the collected research sources into a comprehensive wiki page.",
-      "",
-      buildLanguageDirective(topic),
-      "",
-      "## Cross-referencing (IMPORTANT)",
-      "- The wiki already has existing pages listed in the Wiki Index below.",
-      "- When your synthesis mentions an entity or concept that exists in the wiki, ALWAYS use [[wikilink]] syntax to link to it.",
-      "- For example, if the wiki has an entity 'anthropic', write [[anthropic]] when mentioning it.",
-      "- This is critical for connecting new research to existing knowledge in the graph.",
-      "",
-      "## Writing Rules",
-      "- Organize into clear sections with headings",
-      "- Cite sources using [N] notation",
-      "- Note contradictions or gaps",
-      "- Suggest additional sources worth finding",
-      "- Neutral, encyclopedic tone",
-      "",
-      wikiIndex ? `## Existing Wiki Index (link to these pages with [[wikilink]])\n${wikiIndex}` : "",
-    ].filter(Boolean).join("\n")
+    const systemPrompt = buildResearchSynthesisSystemPrompt(topic, wikiIndex)
 
     let accumulated = ""
 
