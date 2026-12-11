@@ -521,7 +521,7 @@ describe("review-store open-item dedupe (same type + overlapping affectedPages)"
       makeInput({
         type: "suggestion",
         title: "A",
-        affectedPages: ["x.md"],
+        affectedPages: ["x.md", "y.md"],
         options: [{ label: "Open", action: "open:x" }, { label: "Skip", action: "Skip" }],
       }),
     ])
@@ -529,7 +529,7 @@ describe("review-store open-item dedupe (same type + overlapping affectedPages)"
       makeInput({
         type: "suggestion",
         title: "B",
-        affectedPages: ["x.md", "y.md"],
+        affectedPages: ["x.md", "y.md", "z.md"],
         options: [{ label: "Create Page", action: "Create Page" }, { label: "Skip", action: "Skip" }],
       }),
     ])
@@ -580,6 +580,56 @@ describe("review-store open-item dedupe (same type + overlapping affectedPages)"
       makeInput({ type: "confirm", title: "F" }),
     ])
     expect(useReviewStore.getState().items).toHaveLength(6)
+  })
+
+  it("does NOT fold a larger set into an open item with only ONE page (subset needs >= 2 pages)", () => {
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "A", affectedPages: ["a.md"] }),
+      makeInput({ type: "confirm", title: "B", affectedPages: ["a.md", "b.md", "c.md"] }),
+    ])
+    const items = useReviewStore.getState().items
+    expect(items).toHaveLength(2)
+    expect(items[0].affectedPages).toEqual(["a.md"])
+    expect(items[1].affectedPages).toEqual(["a.md", "b.md", "c.md"])
+  })
+
+  it("does NOT fold a ONE-page newcomer into a larger open item (superset needs >= 2 pages)", () => {
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "A", affectedPages: ["a.md", "b.md", "c.md"] }),
+      makeInput({ type: "confirm", title: "B", affectedPages: ["b.md"] }),
+    ])
+    expect(useReviewStore.getState().items).toHaveLength(2)
+  })
+
+  it("still folds identical ONE-page sets", () => {
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "A", affectedPages: ["a.md"] }),
+      makeInput({ type: "confirm", title: "B", affectedPages: ["a.md"] }),
+    ])
+    expect(useReviewStore.getState().items).toHaveLength(1)
+  })
+
+  it("folds a strict subset of exactly two pages (smallest allowed size)", () => {
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "A", affectedPages: ["a.md", "b.md", "c.md"] }),
+      makeInput({ type: "confirm", title: "B", affectedPages: ["c.md", "a.md"] }),
+    ])
+    expect(useReviewStore.getState().items).toHaveLength(1)
+  })
+
+  it("a ONE-page candidate does not shadow a later identical-set candidate", () => {
+    // open items can coexist like this after a reload from disk
+    useReviewStore.getState().setItems([
+      { ...makeInput({ type: "confirm", title: "P", affectedPages: ["a.md"] }), id: "x1", resolved: false, createdAt: 1 },
+      { ...makeInput({ type: "confirm", title: "Q", affectedPages: ["a.md", "b.md"] }), id: "x2", resolved: false, createdAt: 2 },
+    ])
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "R", description: "neu", affectedPages: ["b.md", "a.md"] }),
+    ])
+    const items = useReviewStore.getState().items
+    expect(items).toHaveLength(2)
+    expect(items.find((i) => i.title === "Q")?.description).toContain("neu")
+    expect(items.find((i) => i.title === "P")?.description).not.toContain("neu")
   })
 
   it("does NOT fold partially overlapping page sets (neither subset nor superset)", () => {
