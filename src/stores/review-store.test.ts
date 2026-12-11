@@ -358,3 +358,233 @@ describe("review-store resolveItem / dismissItem / clearResolved", () => {
     expect(remaining[0].title).toBe("B")
   })
 })
+
+// ── Open-item dedupe by overlapping affectedPages ──────────────────────
+// The LLM phrases the same open question differently on every ingest, so
+// the title-derived id never matches. A new, unresolved item of the same
+// type whose affectedPages equal / are a subset / are a superset of an
+// OPEN item's affectedPages folds into that item instead of becoming a
+// new row. Resolved items, other types, and items without pages are never
+// touched.
+describe("review-store open-item dedupe (same type + overlapping affectedPages)", () => {
+  const PAGES = ["wiki/entities/schollerer-verwaltungs-gmbh.md", "wiki/sources/handelsregister.md"]
+
+  it("does not create a second item for identical affectedPages with a different title", () => {
+    useReviewStore.getState().addItems([
+      makeInput({
+        type: "contradiction",
+        title: "Schollerer Verwaltungsgesellschaft mbH vs. GmbH",
+        description: "Die Quellen nennen mbH und GmbH.",
+        affectedPages: PAGES,
+      }),
+    ])
+    useReviewStore.getState().addItems([
+      makeInput({
+        type: "contradiction",
+        title: "Rechtsform der Schollerer Verwaltungsgesellschaft: mbH oder GmbH?",
+        description: "Widerspruch bei der Rechtsform.",
+        affectedPages: [...PAGES].reverse(),
+      }),
+    ])
+    const items = useReviewStore.getState().items
+    expect(items).toHaveLength(1)
+    expect(items[0].title).toBe("Schollerer Verwaltungsgesellschaft mbH vs. GmbH")
+    expect(items[0].resolved).toBe(false)
+    expect(items[0].description).toContain("Die Quellen nennen mbH und GmbH.")
+    expect(items[0].description).toContain("Widerspruch bei der Rechtsform.")
+    expect([...(items[0].affectedPages ?? [])].sort()).toEqual([...PAGES].sort())
+  })
+
+  it("collapses five differently-titled reviews with the same pages into one", () => {
+    const store = useReviewStore.getState()
+    for (let i = 0; i < 5; i++) {
+      store.addItems([
+        makeInput({
+          type: "contradiction",
+          title: `Schollerer Verwaltungsgesellschaft mbH vs. GmbH (Variante ${i})`,
+          description: `Beschreibung ${i}`,
+          affectedPages: PAGES,
+        }),
+      ])
+    }
+    expect(useReviewStore.getState().items).toHaveLength(1)
+  })
+
+  it("folds an incoming subset into the open item (pages stay those of the open item)", () => {
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "52 F 244/26 klären", affectedPages: ["a.md", "b.md", "c.md"] }),
+    ])
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "Aktenzeichen 52 F 244/26 prüfen", affectedPages: ["a.md", "b.md"] }),
+    ])
+    const items = useReviewStore.getState().items
+    expect(items).toHaveLength(1)
+    expect(items[0].title).toBe("52 F 244/26 klären")
+    expect(items[0].affectedPages).toEqual(["a.md", "b.md", "c.md"])
+  })
+
+  it("folds an incoming superset into the open item (pages become the union)", () => {
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "52 F 244/26 klären", affectedPages: ["a.md", "b.md"] }),
+    ])
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "Aktenzeichen 52 F 244/26 prüfen", affectedPages: ["a.md", "b.md", "c.md"] }),
+    ])
+    const items = useReviewStore.getState().items
+    expect(items).toHaveLength(1)
+    expect(items[0].title).toBe("52 F 244/26 klären")
+    expect([...(items[0].affectedPages ?? [])].sort()).toEqual(["a.md", "b.md", "c.md"])
+  })
+
+  it("adds new searchQueries to the open item without duplicates", () => {
+    useReviewStore.getState().addItems([
+      makeInput({ type: "suggestion", title: "T1", affectedPages: ["a.md"], searchQueries: ["q1", "q2"] }),
+    ])
+    useReviewStore.getState().addItems([
+      makeInput({ type: "suggestion", title: "T2", affectedPages: ["a.md"], searchQueries: ["q2", "q3"] }),
+    ])
+    const items = useReviewStore.getState().items
+    expect(items).toHaveLength(1)
+    expect(items[0].searchQueries).toEqual(["q1", "q2", "q3"])
+  })
+
+  it("never doubles text: re-adding the same description (any title) leaves the item unchanged", () => {
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "T1", description: "Erste Beschreibung.", affectedPages: ["a.md"] }),
+    ])
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "T2", description: "Zweite Beschreibung.", affectedPages: ["a.md"] }),
+    ])
+    const afterFirstMerge = useReviewStore.getState().items[0].description
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "T2", description: "Zweite Beschreibung.", affectedPages: ["a.md"] }),
+      makeInput({ type: "confirm", title: "T3", description: "erste   beschreibung.", affectedPages: ["a.md"] }),
+    ])
+    const items = useReviewStore.getState().items
+    expect(items).toHaveLength(1)
+    expect(items[0].description).toBe(afterFirstMerge)
+    expect(afterFirstMerge.match(/Zweite Beschreibung\./g)).toHaveLength(1)
+    expect(afterFirstMerge.match(/Erste Beschreibung\./g)).toHaveLength(1)
+  })
+
+  it("keeps the open description when the incoming one is empty", () => {
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "T1", description: "bleibt", affectedPages: ["a.md"] }),
+    ])
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "T2", description: "", affectedPages: ["a.md"] }),
+    ])
+    const items = useReviewStore.getState().items
+    expect(items).toHaveLength(1)
+    expect(items[0].description).toBe("bleibt")
+  })
+
+  it("bounds the merged description and searchQueries however many variants arrive", () => {
+    const store = useReviewStore.getState()
+    for (let i = 0; i < 60; i++) {
+      store.addItems([
+        makeInput({
+          type: "suggestion",
+          title: `Variante ${i}`,
+          description: `Eigene Beschreibung Nummer ${i} `.repeat(8),
+          affectedPages: ["a.md"],
+          searchQueries: [`query ${i}a`, `query ${i}b`],
+        }),
+      ])
+    }
+    const items = useReviewStore.getState().items
+    expect(items).toHaveLength(1)
+    expect(items[0].description.length).toBeLessThanOrEqual(2000)
+    expect(items[0].searchQueries?.length ?? 0).toBeLessThanOrEqual(8)
+    expect(items[0].searchQueries?.[0]).toBe("query 0a") // earliest queries are kept
+  })
+
+  it("merges variants inside one addItems batch", () => {
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "A", affectedPages: ["x.md"] }),
+      makeInput({ type: "confirm", title: "B", affectedPages: ["x.md"] }),
+      makeInput({ type: "confirm", title: "C", affectedPages: ["y.md"] }),
+    ])
+    const items = useReviewStore.getState().items
+    expect(items).toHaveLength(2)
+    expect(items.map((i) => i.title)).toEqual(["A", "C"])
+  })
+
+  it("applies to addItem (single) as well", () => {
+    useReviewStore.getState().addItem(makeInput({ type: "confirm", title: "A", affectedPages: ["x.md"] }))
+    useReviewStore.getState().addItem(makeInput({ type: "confirm", title: "B", affectedPages: ["x.md"] }))
+    expect(useReviewStore.getState().items).toHaveLength(1)
+  })
+
+  it("still bumps the generation counter when a variant is folded in", () => {
+    useReviewStore.getState().addItems([makeInput({ type: "confirm", title: "A", affectedPages: ["x.md"] })])
+    const before = useReviewStore.getState().generation
+    useReviewStore.getState().addItems([makeInput({ type: "confirm", title: "B", affectedPages: ["x.md"] })])
+    expect(useReviewStore.getState().generation).toBeGreaterThan(before)
+  })
+
+  it("does NOT fold into a resolved item: a new open item is created", () => {
+    useReviewStore.getState().addItems([makeInput({ type: "confirm", title: "A", affectedPages: ["x.md"] })])
+    const id = useReviewStore.getState().items[0].id
+    useReviewStore.getState().resolveItem(id, "user-resolved")
+    useReviewStore.getState().addItems([makeInput({ type: "confirm", title: "B", affectedPages: ["x.md"] })])
+    const items = useReviewStore.getState().items
+    expect(items).toHaveLength(2)
+    expect(items[0].resolved).toBe(true)
+    expect(items[0].affectedPages).toEqual(["x.md"])
+    expect(items[1].resolved).toBe(false)
+    expect(items[1].title).toBe("B")
+  })
+
+  it("does NOT fold across different types", () => {
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "A", affectedPages: ["x.md"] }),
+      makeInput({ type: "suggestion", title: "B", affectedPages: ["x.md"] }),
+    ])
+    expect(useReviewStore.getState().items).toHaveLength(2)
+  })
+
+  it("does NOT fold items without affectedPages (undefined or empty)", () => {
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "A" }),
+      makeInput({ type: "confirm", title: "B" }),
+      makeInput({ type: "confirm", title: "C", affectedPages: [] }),
+      makeInput({ type: "confirm", title: "D", affectedPages: ["", "  "] }),
+    ])
+    expect(useReviewStore.getState().items).toHaveLength(4)
+    // an open item with pages must not swallow a page-less newcomer either
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "E", affectedPages: ["x.md"] }),
+      makeInput({ type: "confirm", title: "F" }),
+    ])
+    expect(useReviewStore.getState().items).toHaveLength(6)
+  })
+
+  it("does NOT fold partially overlapping page sets (neither subset nor superset)", () => {
+    useReviewStore.getState().addItems([
+      makeInput({ type: "confirm", title: "A", affectedPages: ["a.md", "b.md"] }),
+      makeInput({ type: "confirm", title: "B", affectedPages: ["b.md", "c.md"] }),
+    ])
+    expect(useReviewStore.getState().items).toHaveLength(2)
+  })
+
+  it("does NOT fold missing-page items: the title is the page to create", () => {
+    useReviewStore.getState().addItems([
+      makeInput({ type: "missing-page", title: "Verwaltungs GmbH", affectedPages: ["a.md"] }),
+      makeInput({ type: "missing-page", title: "Handelsregister", affectedPages: ["a.md"] }),
+    ])
+    expect(useReviewStore.getState().items.map((i) => i.title)).toEqual(["Verwaltungs GmbH", "Handelsregister"])
+  })
+
+  it("the content-stable id match still wins (resolved item keeps absorbing same-title items)", () => {
+    const store = useReviewStore.getState()
+    store.addItems([makeInput({ type: "confirm", title: "A", affectedPages: ["x.md"] })])
+    const id = useReviewStore.getState().items[0].id
+    store.resolveItem(id, "user-resolved")
+    store.addItems([makeInput({ type: "confirm", title: "A", affectedPages: ["x.md", "y.md"] })])
+    const items = useReviewStore.getState().items
+    expect(items).toHaveLength(1)
+    expect(items[0].resolved).toBe(true)
+    expect(items[0].affectedPages).toEqual(["x.md", "y.md"])
+  })
+})
