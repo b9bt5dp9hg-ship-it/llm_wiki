@@ -15,6 +15,7 @@ import {
   updateBoundedOverviewRecentSection,
 } from "./ingest"
 import { useWikiStore } from "@/stores/wiki-store"
+import { buildNachlassLikeIndex } from "@/test-helpers/wiki-index-fixture"
 
 beforeEach(() => {
   useWikiStore.getState().setOutputLanguage("auto")
@@ -120,6 +121,50 @@ describe("wiki index prompt budget", () => {
     const index = "# Index\n" + "entry\n".repeat(20_000)
     expect(buildAnalysisPrompt("", index, "source").length).toBeLessThan(index.length)
     expect(buildGenerationPrompt("", "", index, "source.md").length).toBeLessThan(index.length)
+  })
+})
+
+describe("wiki index in ingest prompts (Nachlass-sized index)", () => {
+  const fx = buildNachlassLikeIndex()
+  const sees = (prompt: string, slugs: string[]) => slugs.filter((s) => !prompt.includes(`[[${s}]]`))
+
+  it("the index adds at most its 32,000 character budget (plus its section header) to analysis and generation prompts", () => {
+    // Measure what the INDEX contributes: the same prompt without an index is
+    // the baseline. The fixed instruction text of these prompts is large
+    // (generation: ~12.5k chars) and not part of the index budget.
+    const header = 200 // "## Current Wiki Index (...)\n" heading + join newline
+    const analysisBase = buildAnalysisPrompt("", "", "source").length
+    const generationBase = buildGenerationPrompt("", "", "", "source.md").length
+    const analysisExtra = buildAnalysisPrompt("", fx.text, "source").length - analysisBase
+    const generationExtra = buildGenerationPrompt("", "", fx.text, "source.md").length - generationBase
+    expect(analysisExtra).toBeGreaterThan(20_000) // a real index section, not an empty one
+    expect(generationExtra).toBeGreaterThan(20_000)
+    expect(analysisExtra).toBeLessThanOrEqual(32_000 + header)
+    expect(generationExtra).toBeLessThanOrEqual(32_000 + header)
+  })
+
+  it("analysis, generation and chunk prompts list every entity and concept", () => {
+    const prompts = [
+      buildAnalysisPrompt("", fx.text, "source"),
+      buildGenerationPrompt("", "", fx.text, "source.md"),
+      buildChunkAnalysisSystemPrompt("", "", fx.text, "long source"),
+    ]
+    for (const prompt of prompts) {
+      expect(sees(prompt, fx.entities)).toEqual([])
+      expect(sees(prompt, fx.concepts)).toEqual([])
+    }
+  })
+
+  it("review stage index is capped at 24,576 characters even with a huge context window", () => {
+    const prompt = buildReviewSuggestionPrompt("", fx.text, "source.md", "", "", "", 1_000_000)
+    expect(prompt.length).toBeLessThan(24_576 + 6_000)
+    expect(sees(prompt, fx.entities)).toEqual([])
+  })
+
+  it("review stage keeps its proportional cap on a small context window", () => {
+    const prompt = buildReviewSuggestionPrompt("", fx.text, "source.md", "", "", "", 40_000)
+    // 40,000 * 0.15 = 6,000 section cap -> 4,800 index cap
+    expect(prompt.length).toBeLessThan(4_800 + 6_000)
   })
 })
 
