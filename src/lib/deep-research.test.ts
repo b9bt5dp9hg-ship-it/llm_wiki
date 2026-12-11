@@ -3,6 +3,7 @@ import {
   citedResearchSourceIndexes,
   addResearchTaskDiscriminator,
   buildResearchPageContent,
+  buildResearchSynthesisSystemPrompt,
   collectResearchSources,
   filterResearchSourcesByRelevance,
   invalidateResearchSession,
@@ -23,6 +24,7 @@ import type { WebSearchResult } from "./web-search"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useResearchStore } from "@/stores/research-store"
 import { useReviewStore, type ReviewItem } from "@/stores/review-store"
+import { buildNachlassLikeIndex } from "@/test-helpers/wiki-index-fixture"
 
 const webResult: WebSearchResult = {
   title: "Web",
@@ -759,5 +761,27 @@ describe("deep research session after project switch", () => {
     await resetProjectState()
 
     expect(isCurrentResearchSession(projectA.path, generation)).toBe(false)
+  })
+})
+
+describe("buildResearchSynthesisSystemPrompt — wiki index is bounded", () => {
+  it("does not send a 500k character index to the model", () => {
+    const fx = buildNachlassLikeIndex()
+    const prompt = buildResearchSynthesisSystemPrompt("Rechtsform der Verwaltungsgesellschaft", fx.text)
+    expect(prompt.length).toBeLessThan(32_000 + 3_000)
+    expect(prompt.length).toBeLessThan(fx.text.length / 10)
+  })
+
+  it("still shows every entity and concept for [[wikilink]] cross-references", () => {
+    const fx = buildNachlassLikeIndex()
+    const prompt = buildResearchSynthesisSystemPrompt("Thema", fx.text)
+    expect(fx.entities.filter((s) => !prompt.includes(`[[${s}]]`))).toEqual([])
+    expect(fx.concepts.filter((s) => !prompt.includes(`[[${s}]]`))).toEqual([])
+    expect(prompt).toContain("## Existing Wiki Index")
+  })
+
+  it("keeps a small index as is and omits the section without an index", () => {
+    expect(buildResearchSynthesisSystemPrompt("Thema", "# Wiki Index\n- [[a]]")).toContain("- [[a]]")
+    expect(buildResearchSynthesisSystemPrompt("Thema", "")).not.toContain("Existing Wiki Index")
   })
 })

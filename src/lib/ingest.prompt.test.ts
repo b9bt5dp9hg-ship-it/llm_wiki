@@ -15,6 +15,7 @@ import {
   updateBoundedOverviewRecentSection,
 } from "./ingest"
 import { useWikiStore } from "@/stores/wiki-store"
+import { buildNachlassLikeIndex } from "@/test-helpers/wiki-index-fixture"
 
 beforeEach(() => {
   useWikiStore.getState().setOutputLanguage("auto")
@@ -120,6 +121,40 @@ describe("wiki index prompt budget", () => {
     const index = "# Index\n" + "entry\n".repeat(20_000)
     expect(buildAnalysisPrompt("", index, "source").length).toBeLessThan(index.length)
     expect(buildGenerationPrompt("", "", index, "source.md").length).toBeLessThan(index.length)
+  })
+})
+
+describe("wiki index in ingest prompts (Nachlass-sized index)", () => {
+  const fx = buildNachlassLikeIndex()
+  const sees = (prompt: string, slugs: string[]) => slugs.filter((s) => !prompt.includes(`[[${s}]]`))
+
+  it("analysis and generation prompts stay near the 32,000 character index budget", () => {
+    expect(buildAnalysisPrompt("", fx.text, "source").length).toBeLessThan(32_000 + 6_000)
+    expect(buildGenerationPrompt("", "", fx.text, "source.md").length).toBeLessThan(32_000 + 12_000)
+  })
+
+  it("analysis, generation and chunk prompts list every entity and concept", () => {
+    const prompts = [
+      buildAnalysisPrompt("", fx.text, "source"),
+      buildGenerationPrompt("", "", fx.text, "source.md"),
+      buildChunkAnalysisSystemPrompt("", "", fx.text, "long source"),
+    ]
+    for (const prompt of prompts) {
+      expect(sees(prompt, fx.entities)).toEqual([])
+      expect(sees(prompt, fx.concepts)).toEqual([])
+    }
+  })
+
+  it("review stage index is capped at 24,576 characters even with a huge context window", () => {
+    const prompt = buildReviewSuggestionPrompt("", fx.text, "source.md", "", "", "", 1_000_000)
+    expect(prompt.length).toBeLessThan(24_576 + 6_000)
+    expect(sees(prompt, fx.entities)).toEqual([])
+  })
+
+  it("review stage keeps its proportional cap on a small context window", () => {
+    const prompt = buildReviewSuggestionPrompt("", fx.text, "source.md", "", "", "", 40_000)
+    // 40,000 * 0.15 = 6,000 section cap -> 4,800 index cap
+    expect(prompt.length).toBeLessThan(4_800 + 6_000)
   })
 })
 

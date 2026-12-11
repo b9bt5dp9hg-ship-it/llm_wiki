@@ -15,6 +15,7 @@ import { enrichWithWikilinks } from "./enrich-wikilinks"
 import { streamChat } from "./llm-client"
 import { listDirectory, readFile, writeFile } from "@/commands/fs"
 import { useWikiStore } from "@/stores/wiki-store"
+import { buildNachlassLikeIndex } from "@/test-helpers/wiki-index-fixture"
 
 const mockStreamChat = vi.mocked(streamChat)
 const mockReadFile = vi.mocked(readFile)
@@ -205,5 +206,24 @@ describe("enrichWithWikilinks — JSON-based substitution", () => {
     mockReadFile.mockResolvedValueOnce("").mockResolvedValueOnce("index has things")
     await enrichWithWikilinks("/p", "/p/f.md", fakeLlmConfig())
     expect(mockStreamChat).not.toHaveBeenCalled()
+  })
+})
+
+describe("enrichWithWikilinks — wiki index in the prompt is bounded", () => {
+  it("sends a compact, bounded index instead of the whole 500k character file", async () => {
+    const fx = buildNachlassLikeIndex()
+    mockReadFile.mockImplementation(async (path: string) =>
+      path.endsWith("/wiki/index.md")
+        ? fx.text
+        : "some page content that is long enough to write back to disk",
+    )
+    mockStreamChatReturns("some [[enriched]] page content that is long enough to write back to disk")
+
+    await enrichWithWikilinks("/project", "/project/wiki/note.md", fakeLlmConfig())
+
+    const systemMsg = mockStreamChat.mock.calls[0][1][0]
+    expect(systemMsg.content.length).toBeLessThan(32_000 + 4_000)
+    expect(fx.entities.filter((s) => !systemMsg.content.includes(`[[${s}]]`))).toEqual([])
+    expect(fx.concepts.filter((s) => !systemMsg.content.includes(`[[${s}]]`))).toEqual([])
   })
 })
