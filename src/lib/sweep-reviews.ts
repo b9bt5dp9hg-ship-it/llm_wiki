@@ -4,7 +4,10 @@
  *
  * Triggered when the ingest queue drains. Two stages:
  *   1. Rule-based matching (filename / frontmatter title / affectedPages)
- *   2. LLM semantic judgment for remaining pending items
+ *   2. LLM semantic judgment for remaining pending items. Each batch of
+ *      reviews is shown the wiki pages that belong to ITS reviews (affected
+ *      pages, names mentioned in title / description, direct wikilink
+ *      targets), not an arbitrary prefix of the page list.
  *
  * Conservative: preserves contradiction / suggestion / confirm types
  * that need human judgment.
@@ -27,6 +30,13 @@ import { parseFrontmatter } from "@/lib/frontmatter"
 interface WikiPageSummary {
   id: string // filename without .md
   title: string | null // from frontmatter
+  /**
+   * Normalized outgoing link targets (`[[wikilinks]]` in the page and the
+   * frontmatter `related:` list): lowercase, alias / heading / folder / `.md`
+   * stripped, de-duplicated, capped at MAX_LINKS_PER_PAGE. Used to pull the
+   * direct neighbours of a relevant page into the LLM prompt.
+   */
+  links?: string[]
 }
 
 interface WikiIndex {
@@ -49,6 +59,51 @@ function flattenMdFiles(nodes: FileNode[]): FileNode[] {
   return files
 }
 
+const WIKILINK_RE = /\[\[([^[\]\r\n]{1,200})\]\]/g
+const MAX_LINKS_PER_PAGE = 64
+/** Only the head of a page is scanned for links — bounds the cost on huge pages. */
+const MAX_LINK_SCAN_CHARS = 100_000
+
+/**
+ * Reduce a wikilink / `related:` entry to the page it points at:
+ * `[[folder/Some Page#heading|alias]]` → `some page`.
+ */
+function normalizeLinkTarget(raw: string): string {
+  let t = raw.split("|")[0].split("#")[0].trim()
+  const slash = t.lastIndexOf("/")
+  if (slash >= 0) t = t.slice(slash + 1)
+  return t.replace(/\.md$/i, "").replace(/\s+/g, " ").trim().toLowerCase()
+}
+
+/**
+ * Outgoing link targets of a page: every `[[wikilink]]` in the content plus
+ * the entries of a frontmatter `related:` list. Normalized, de-duplicated, in
+ * order of appearance, capped.
+ *
+ * @internal Exported for unit tests only.
+ */
+export function extractLinkTargets(content: string, related?: string | string[]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  const add = (raw: string) => {
+    if (out.length >= MAX_LINKS_PER_PAGE) return
+    const target = normalizeLinkTarget(raw)
+    if (!target || seen.has(target)) return
+    seen.add(target)
+    out.push(target)
+  }
+
+  const head = content.length > MAX_LINK_SCAN_CHARS ? content.slice(0, MAX_LINK_SCAN_CHARS) : content
+  for (const m of head.matchAll(WIKILINK_RE)) add(m[1])
+
+  const relatedList = Array.isArray(related) ? related : typeof related === "string" ? [related] : []
+  for (const entry of relatedList) {
+    if (typeof entry !== "string") continue
+    add(entry.replace(/^\s*\[\[/, "").replace(/\]\]\s*$/, ""))
+  }
+  return out
+}
+
 /** Build an index of wiki pages: id (filename without .md) + title → normalized */
 export async function buildWikiIndex(projectPath: string): Promise<WikiIndex> {
   const pp = normalizePath(projectPath)
@@ -65,18 +120,21 @@ export async function buildWikiIndex(projectPath: string): Promise<WikiIndex> {
       byId.add(id)
 
       let title: string | null = null
+      let links: string[] = []
       try {
         const content = await readFile(file.path)
-        const fmTitle = parseFrontmatter(content).frontmatter?.title
+        const frontmatter = parseFrontmatter(content).frontmatter
+        const fmTitle = frontmatter?.title
         if (typeof fmTitle === "string" && fmTitle.trim()) {
           title = fmTitle.trim()
           byTitle.add(title.toLowerCase())
         }
+        links = extractLinkTargets(content, frontmatter?.related)
       } catch {
         // skip unreadable files
       }
 
-      pages.push({ id, title })
+      pages.push(links.length > 0 ? { id, title, links } : { id, title })
     }
   } catch {
     // no wiki directory yet
@@ -181,7 +239,238 @@ export function extractJsonObject(raw: string): string {
 
 const JUDGE_BATCH_SIZE = 40
 const MAX_JUDGE_BATCHES = 5
-const MAX_PAGES_IN_PROMPT = 300
+/** Most pages listed in one judge prompt. */
+export const MAX_PAGES_IN_PROMPT = 300
+/** Character budget for the page list of one judge prompt (lines + newlines). */
+export const MAX_PAGE_LIST_CHARS = 24_000
+/** Titles longer than this are cut in the prompt line. */
+const MAX_PAGE_TITLE_CHARS = 120
+
+// ── Relevant pages per batch ──────────────────────────────────────────────
+
+/** Relevance scores: higher = listed earlier. */
+const SCORE_AFFECTED = 100 // named in the review's affectedPages
+const SCORE_MENTIONED = 60 // page slug / title appears in the review's title or description
+const SCORE_CONTAINS_TITLE = 40 // the review's title appears inside the page slug / title
+const SCORE_LINKED = 20 // direct wikilink target of a page above
+
+/** Shortest page name that may match on its own (CJK names: 2). */
+const MIN_NAME_CHARS = 3
+const MIN_NAME_CHARS_CJK = 2
+/** Shortest review title that may be searched inside page names. */
+const MIN_REVIEW_TITLE_CHARS = 4
+/** Review description part searched for page names. */
+const MAX_DESCRIPTION_SCAN_CHARS = 2000
+
+const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
+const WORD_CHAR_RE = /^[\p{L}\p{N}]$/u
+
+/** Lowercase; hyphens / underscores / whitespace become single spaces. */
+function normalizeText(s: string): string {
+  return s.toLowerCase().replace(/[-_\s]+/g, " ").trim()
+}
+
+function charCount(s: string): number {
+  return Array.from(s).length
+}
+
+function isUsableName(name: string): boolean {
+  if (!name) return false
+  const n = charCount(name)
+  return n >= MIN_NAME_CHARS || (n >= MIN_NAME_CHARS_CJK && CJK_RE.test(name))
+}
+
+/** A letter or digit of a script that is written with spaces between words. */
+function isWordChar(ch: string | undefined): boolean {
+  return !!ch && WORD_CHAR_RE.test(ch) && !CJK_RE.test(ch)
+}
+
+function lastCodePoint(s: string): string | undefined {
+  const chars = Array.from(s.slice(-2))
+  return chars[chars.length - 1]
+}
+
+function firstCodePoint(s: string): string | undefined {
+  return Array.from(s.slice(0, 2))[0]
+}
+
+/**
+ * Does `needle` occur in `haystack` as a whole word / phrase? Both are
+ * already normalized. Latin-style words must not continue into a longer word
+ * (`cat` is not in `category`); CJK text has no word boundaries to check.
+ */
+function containsPhrase(haystack: string, needle: string): boolean {
+  if (!needle) return false
+  const needleFirst = firstCodePoint(needle)
+  const needleLast = lastCodePoint(needle)
+  let from = 0
+  for (;;) {
+    const at = haystack.indexOf(needle, from)
+    if (at === -1) return false
+    const before = at > 0 ? lastCodePoint(haystack.slice(Math.max(0, at - 2), at)) : undefined
+    const after = firstCodePoint(haystack.slice(at + needle.length, at + needle.length + 2))
+    const blockedBefore = isWordChar(needleFirst) && isWordChar(before)
+    const blockedAfter = isWordChar(needleLast) && isWordChar(after)
+    if (!blockedBefore && !blockedAfter) return true
+    from = at + 1
+  }
+}
+
+function affectedBase(page: string): string {
+  const base = page.split("/").pop() ?? ""
+  return base.replace(/\.md$/i, "").trim().toLowerCase()
+}
+
+function formatPageLine(p: WikiPageSummary): string {
+  if (!p.title) return `- ${p.id}`
+  const title =
+    charCount(p.title) > MAX_PAGE_TITLE_CHARS
+      ? Array.from(p.title).slice(0, MAX_PAGE_TITLE_CHARS).join("") + "…"
+      : p.title
+  return `- ${p.id}  (title: ${title})`
+}
+
+/** Take pages in order while they fit the count and character limits. */
+function takeWithinLimits(
+  pages: WikiPageSummary[],
+  maxPages: number,
+  maxChars: number,
+): WikiPageSummary[] {
+  const out: WikiPageSummary[] = []
+  let chars = 0
+  for (const p of pages) {
+    if (out.length >= maxPages) break
+    const cost = formatPageLine(p).length + 1 // + newline
+    if (chars + cost > maxChars) break
+    chars += cost
+    out.push(p)
+  }
+  return out
+}
+
+export interface PageSelection {
+  pages: WikiPageSummary[]
+  /** true: pages were picked for the batch; false: fallback to the first pages in directory order. */
+  filtered: boolean
+}
+
+/**
+ * Pick the wiki pages the LLM needs to judge `batch`: the pages named in the
+ * reviews' affectedPages, pages whose slug or title appears in a review's
+ * title / description (or the other way round for the title), and the direct
+ * wikilink targets of those pages. Ordered by relevance (then directory
+ * order), bounded by a page count and a character budget. When nothing
+ * matches, the first pages in directory order are returned (`filtered:
+ * false`) — the behaviour before relevance selection existed.
+ *
+ * @internal Exported for unit tests only.
+ */
+export function selectPagesForBatch(
+  batch: ReviewItem[],
+  index: WikiIndex,
+  limits: { maxPages?: number; maxChars?: number } = {},
+): PageSelection {
+  const maxPages = limits.maxPages ?? MAX_PAGES_IN_PROMPT
+  const maxChars = limits.maxChars ?? MAX_PAGE_LIST_CHARS
+  const fallback = (): PageSelection => ({
+    pages: takeWithinLimits(index.pages.slice(0, maxPages), maxPages, maxChars),
+    filtered: false,
+  })
+  if (batch.length === 0 || index.pages.length === 0) return fallback()
+
+  // Lookup tables: page id / title → positions in index.pages.
+  const byId = new Map<string, number[]>()
+  const byTitle = new Map<string, number[]>()
+  const push = (m: Map<string, number[]>, key: string, i: number) => {
+    const list = m.get(key)
+    if (list) list.push(i)
+    else m.set(key, [i])
+  }
+  index.pages.forEach((p, i) => {
+    push(byId, p.id, i)
+    if (p.title) push(byTitle, p.title.toLowerCase(), i)
+  })
+
+  const score = new Array<number>(index.pages.length).fill(0)
+  const hits = new Array<number>(index.pages.length).fill(0)
+  const touch = (i: number, s: number, seen: Set<number>) => {
+    if (s > score[i]) score[i] = s
+    if (!seen.has(i)) {
+      seen.add(i)
+      hits[i]++
+    }
+  }
+
+  // Direct matches, per review.
+  const names = index.pages.map((p) => ({
+    id: normalizeText(p.id),
+    title: p.title ? normalizeText(p.title) : "",
+  }))
+  for (const item of batch) {
+    const seen = new Set<number>()
+
+    for (const page of item.affectedPages ?? []) {
+      const base = affectedBase(page)
+      if (!base) continue
+      for (const i of byId.get(base) ?? byId.get(base.replace(/\s+/g, "-")) ?? []) {
+        touch(i, SCORE_AFFECTED, seen)
+      }
+      for (const i of byTitle.get(base) ?? []) touch(i, SCORE_AFFECTED, seen)
+    }
+
+    const reviewTitle = normalizeText(normalizeReviewTitle(item.title))
+    const haystack = normalizeText(
+      `${item.title}\n${(item.description ?? "").slice(0, MAX_DESCRIPTION_SCAN_CHARS)}`,
+    )
+    const searchTitleInNames = charCount(reviewTitle) >= MIN_REVIEW_TITLE_CHARS
+
+    for (let i = 0; i < names.length; i++) {
+      const { id, title } = names[i]
+      if (
+        (isUsableName(id) && containsPhrase(haystack, id)) ||
+        (isUsableName(title) && containsPhrase(haystack, title))
+      ) {
+        touch(i, SCORE_MENTIONED, seen)
+      } else if (
+        searchTitleInNames &&
+        (containsPhrase(id, reviewTitle) || (title !== "" && containsPhrase(title, reviewTitle)))
+      ) {
+        touch(i, SCORE_CONTAINS_TITLE, seen)
+      }
+    }
+  }
+
+  const matched: number[] = []
+  for (let i = 0; i < score.length; i++) if (score[i] > 0) matched.push(i)
+  if (matched.length === 0) return fallback()
+
+  // Direct link targets of the matched pages.
+  for (const i of matched) {
+    const seen = new Set<number>()
+    for (const target of index.pages[i].links ?? []) {
+      const targets = [
+        ...(byId.get(target) ?? byId.get(target.replace(/\s+/g, "-")) ?? []),
+        ...(byTitle.get(target) ?? []),
+      ]
+      for (const j of targets) {
+        if (j !== i) touch(j, SCORE_LINKED, seen)
+      }
+    }
+  }
+
+  const order: number[] = []
+  for (let i = 0; i < score.length; i++) if (score[i] > 0) order.push(i)
+  order.sort((a, b) => score[b] - score[a] || hits[b] - hits[a] || a - b)
+
+  return {
+    pages: takeWithinLimits(
+      order.map((i) => index.pages[i]),
+      maxPages,
+      maxChars,
+    ),
+    filtered: true,
+  }
+}
 
 /**
  * Ask the LLM to judge a single batch of pending reviews. Returns the set of
@@ -200,11 +489,11 @@ async function judgeBatch(
   const llmConfig = getTaskLlmConfig("ingest")
   if (!hasUsableLlm(llmConfig)) return new Set()
 
-  const pages = index.pages.slice(0, MAX_PAGES_IN_PROMPT)
-
-  const pageList = pages
-    .map((p) => (p.title ? `- ${p.id}  (title: ${p.title})` : `- ${p.id}`))
-    .join("\n")
+  const selection = selectPagesForBatch(batch, index)
+  const pageList = selection.pages.map(formatPageLine).join("\n")
+  const pageHeader = selection.filtered
+    ? `Wiki pages selected for these review items (filename, optional title) — ${selection.pages.length} of ${index.pages.length} pages, chosen by affected pages, names mentioned in the items and direct wikilinks; the remaining pages are not listed:`
+    : "Current wiki pages (filename, optional title):"
 
   const reviewList = batch
     .map((r) => {
@@ -218,7 +507,7 @@ async function judgeBatch(
     "You are cleaning up a stale review queue for a personal wiki.",
     "After recent ingests, some review items may no longer be valid because the missing page now exists, the duplicate was resolved, or the referenced concept has been added.",
     "",
-    "Current wiki pages (filename, optional title):",
+    pageHeader,
     pageList || "(no pages yet)",
     "",
     "Pending review items to judge:",
