@@ -311,6 +311,47 @@ describe("sweep prompt — relevant pages per batch", () => {
   })
 })
 
+describe("sweep prompt — coverage measurement on a large wiki", () => {
+  // Fixture: 3000 pages, one batch of 40 reviews with two affected pages each,
+  // scattered over the whole directory. "Before" is what the old code put in
+  // the prompt (`index.pages.slice(0, 300)`), "after" is the real prompt.
+  it("lists every page of the batch's reviews; the old first-300 prefix covered only a small share", async () => {
+    const total = 3000
+    const files = Array.from({ length: total }, (_, i) => fileNode(`page-${String(i).padStart(4, "0")}.md`))
+    mockListDirectory.mockResolvedValue(files)
+    mockReadFile.mockResolvedValue("# Page\n")
+
+    const wanted = new Set<string>()
+    const items = Array.from({ length: 40 }, (_, i) => {
+      const a = `page-${String((i * 73 + 11) % total).padStart(4, "0")}`
+      const b = `page-${String((i * 131 + 500) % total).padStart(4, "0")}`
+      wanted.add(a)
+      wanted.add(b)
+      return { title: `Offene Frage ${i}`, affectedPages: [`wiki/${a}.md`, `wiki/${b}.md`] }
+    })
+    addReviews(items)
+
+    const index = await buildWikiIndex("/project")
+    const before = new Set(index.pages.slice(0, MAX_PAGES_IN_PROMPT).map((p) => p.id))
+    const beforeCovered = [...wanted].filter((id) => before.has(id)).length
+
+    await sweepResolvedReviews("/project")
+
+    const after = new Set(pageIdsOf(prompts[0]))
+    const afterCovered = [...wanted].filter((id) => after.has(id)).length
+    // eslint-disable-next-line no-console
+    console.log(
+      `[measurement] ${total} pages, 40 reviews, ${wanted.size} distinct affected pages: ` +
+        `before ${beforeCovered}/${wanted.size} covered in ${before.size} listed pages; ` +
+        `after ${afterCovered}/${wanted.size} covered in ${after.size} listed pages`,
+    )
+
+    expect(afterCovered).toBe(wanted.size)
+    expect(after.size).toBeLessThanOrEqual(MAX_PAGES_IN_PROMPT)
+    expect(beforeCovered / wanted.size).toBeLessThan(0.25)
+  })
+})
+
 describe("buildWikiIndex — outgoing links", () => {
   it("records normalized wikilink targets per page", async () => {
     contents["hub.md"] =
