@@ -108,7 +108,7 @@ interface QueueWriteRequest {
 const pendingActiveQueueWrites: QueueWriteRequest[] = []
 let activeQueueWriteRunning = false
 let activeQueueWriteEpoch = 0
-let handoffNeedsSave = false
+const unconfirmedHandoffs = new Set<string>()
 
 function resetQueueAccounting(): void {
   completedSinceIdle = 0
@@ -518,6 +518,7 @@ export async function localSourceQueue(
   projectPath: string,
   files: Array<{ sourcePath: string; folderContext: string }>,
   retry: boolean,
+  withPages: ReadonlySet<string> = new Set(),
 ): Promise<{ tasks: IngestTask[]; paused: boolean }> {
   const pp = normalizePath(projectPath)
   const snapshot = (tasks: IngestTask[], stopped: boolean) => ({
@@ -535,9 +536,13 @@ export async function localSourceQueue(
       if (matching.length) {
         if (!retry || matching.length !== 1 || matching[0].status !== "failed") continue
         Object.assign(matching[0], { status: "pending", error: null, retryCount: 0 })
+        if (tasks === queue) unconfirmedHandoffs.add(matching[0].id)
       } else {
+        if (withPages.has(sourcePath)) continue
+        const id = generateId()
+        if (tasks === queue) unconfirmedHandoffs.add(id)
         tasks.push({
-          id: generateId(), projectId, sourcePath: source, folderContext,
+          id, projectId, sourcePath: source, folderContext,
           status: "pending", addedAt: Date.now(), error: null, retryCount: 0,
         })
       }
@@ -552,11 +557,11 @@ export async function localSourceQueue(
     const epoch = queueEpoch
     // If persistence fails, keep the in-memory task. The next handoff or
     // status check must flush it before the caller can see an acknowledgement.
-    if (apply(queue) || handoffNeedsSave) {
-      handoffNeedsSave = true
+    if (apply(queue) || unconfirmedHandoffs.size) {
+      const saving = [...unconfirmedHandoffs]
       await saveQueue(pp, true)
       if (epoch !== queueEpoch) throw new Error("project_changed")
-      handoffNeedsSave = false
+      for (const id of saving) unconfirmedHandoffs.delete(id)
       processNext(projectId)
     }
     return snapshot(queue, paused || blockedOnLlmConfig)
@@ -1039,7 +1044,7 @@ export function clearQueueState(): void {
   resetQueueAccounting()
   activeQueueWriteEpoch += 1
   activeQueueWriteRunning = false
-  handoffNeedsSave = false
+  unconfirmedHandoffs.clear()
   for (const request of pendingActiveQueueWrites.splice(0)) request.resolve(false)
   commitCoordinator = new IngestCommitCoordinator()
   workerLimit = 1
@@ -1143,6 +1148,7 @@ export async function restoreQueue(
 }
 
 async function restoreCurrentQueue(projectId: string, projectPath: string): Promise<void> {
+  unconfirmedHandoffs.clear()
   queueEpoch += 1
   const pp = normalizePath(projectPath)
   // Defensive: reset in-memory state (should already be empty via
@@ -1470,7 +1476,7 @@ async function processNext(projectId: string): Promise<void> {
       const next = queue.find((task) =>
         task.projectId === projectId &&
         task.status === "pending" &&
-        !activeRuns.has(task.id)
+        !unconfirmedHandoffs.has(task.id) && !activeRuns.has(task.id)
       )
       if (!next) break
       if (!(await startTask(projectId, next))) break
@@ -1479,7 +1485,7 @@ async function processNext(projectId: string): Promise<void> {
     const hasRunnablePending = queue.some((task) =>
       task.projectId === projectId &&
       task.status === "pending" &&
-      !activeRuns.has(task.id)
+      !unconfirmedHandoffs.has(task.id) && !activeRuns.has(task.id)
     )
     if (activeRuns.size === 0 && !hasRunnablePending) {
       const pathAtDrain = currentProjectPath
@@ -1492,7 +1498,7 @@ async function processNext(projectId: string): Promise<void> {
     const hasRunnable = queue.some((task) =>
       task.projectId === projectId &&
       task.status === "pending" &&
-      !activeRuns.has(task.id)
+      !unconfirmedHandoffs.has(task.id) && !activeRuns.has(task.id)
     )
     const hasAnyPending = queue.some((task) =>
       task.projectId === projectId && task.status === "pending"

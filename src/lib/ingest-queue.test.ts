@@ -1844,6 +1844,25 @@ describe("explicit source handoff", () => {
     await waitFor(() => mockAutoIngest.mock.calls.length === 1)
   })
 
+  it("holds an unconfirmed task when a different enqueue wakes the worker", async () => {
+    mockAutoIngest.mockReturnValue(new Promise(() => {}))
+    mockWriteFile.mockRejectedValueOnce(new Error("storage unavailable"))
+    await expect(localSourceQueue(TEST_ID, TEST_PATH, batch, false)).rejects.toThrow("queue_not_saved")
+    await enqueueIngest(TEST_ID, "raw/sources/another.pdf")
+    await waitFor(() => getQueue().some((t) => t.status === "processing"))
+    expect(getQueue().find((t) => t.sourcePath === sourcePath)?.status).toBe("pending")
+  })
+
+  it("repairs a partial source but never creates a new task for a complete page", async () => {
+    const pages = new Set([sourcePath])
+    mockReadFile.mockResolvedValue("[]")
+    const complete = await localSourceQueue(TEST_ID_B, TEST_PATH_B, batch, true, pages)
+    expect(complete.tasks).toHaveLength(0)
+    mockReadFile.mockResolvedValue(JSON.stringify([{ id: "partial", projectId: TEST_ID_B, status: "failed", sourcePath }]))
+    const repaired = await localSourceQueue(TEST_ID_B, TEST_PATH_B, batch, true, pages)
+    expect(repaired.tasks).toMatchObject([{ id: "partial", status: "pending" }])
+  })
+
   it("does not schedule a rerun while a task is processing or restart a cancelled task", async () => {
     mockAutoIngest.mockReturnValue(new Promise(() => {}))
     const id = await enqueueIngest(TEST_ID, sourcePath)
