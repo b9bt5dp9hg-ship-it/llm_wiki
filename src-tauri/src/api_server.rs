@@ -20,6 +20,7 @@ use walkdir::WalkDir;
 use crate::cors::{local_cors_headers, request_origin};
 use crate::{agent, clip_server, commands, server_bind};
 
+pub(crate) mod local_sources;
 #[path = "wiki_graph_links.rs"]
 mod wiki_graph_links;
 use wiki_graph_links::{
@@ -2774,7 +2775,7 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn test_project_dir() -> PathBuf {
+    pub(super) fn test_project_dir() -> PathBuf {
         // Per-process atomic sequence appended to the timestamp so two
         // tests calling this concurrently can't collide on the same dir
         // (nanos alone are not unique enough under parallel `cargo test`,
