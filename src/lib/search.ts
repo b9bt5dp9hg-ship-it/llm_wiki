@@ -82,10 +82,11 @@ export function tokenizeQuery(query: string): string[] {
 export async function searchWiki(
   projectPath: string,
   query: string,
+  options: { keywordOnly?: boolean } = {},
 ): Promise<SearchResult[]> {
   if (!query.trim()) return []
   const pp = normalizePath(projectPath)
-  const embCfg = useWikiStore.getState().embeddingConfig
+  const embCfg = options.keywordOnly ? null : useWikiStore.getState().embeddingConfig
 
   const response = await invoke<BackendSearchResponse>("search_project", {
     projectPath: pp,

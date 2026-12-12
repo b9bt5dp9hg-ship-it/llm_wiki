@@ -55,10 +55,12 @@ function ProjectInbox({ project }: { project: WikiProject }) {
       clearTimeout(timer)
       timer = setTimeout(() => setVersion((v) => v + 1), 400)
     }
+    let first = true
     const stop = subscribeIngestQueue((queue) => {
       setTasks(projectTasks(project, queue))
       setSummary(getQueueSummary())
-      refresh()
+      if (!first) refresh()
+      first = false
     })
     // Pause/resume with no active worker does not write a queue snapshot.
     const interval = setInterval(() => {
@@ -221,7 +223,7 @@ function Related({ project, row, openPath, t, close }: {
     let stale = false
     setResults(undefined)
     setError(false)
-    void searchWiki(project.path, submitted).then((list) => {
+    void searchWiki(project.path, submitted, { keywordOnly: true }).then((list) => {
       if (stale) return
       const pages = new Set<string>(JSON.parse(linked))
       const candidates = list.map((item) => ({ ...item, path: getRelativePath(item.path, project.path) }))

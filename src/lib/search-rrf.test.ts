@@ -310,3 +310,12 @@ describe("createSearchSession", () => {
     await expect(olderSearch).resolves.toMatchObject({ status: "stale" })
   })
 })
+
+it("keeps local inbox queries off the configured embedding service", async () => {
+  mockInvoke.mockResolvedValueOnce({ mode: "keyword", results: [] })
+  await searchWiki("/tmp/project", "document", { keywordOnly: true })
+  expect(mockInvoke).toHaveBeenCalledWith("search_project", expect.objectContaining({
+    queryEmbedding: null,
+    embeddingConfig: null,
+  }))
+})
