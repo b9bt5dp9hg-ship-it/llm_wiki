@@ -279,7 +279,7 @@ fn process_request(app: AppHandle, mut request: tiny_http::Request) {
     }
 
     let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        handle_request(&app, &method, &url, &body, &headers)
+        handle_request(&app, &method, &url, &body, &headers, request.remote_addr())
     }))
     .unwrap_or_else(|payload| {
         eprintln!("[API Server] request panicked: {payload:?}");
@@ -310,6 +310,7 @@ fn handle_request(
     url: &str,
     body: &str,
     headers: &[(String, String)],
+    peer: Option<&std::net::SocketAddr>,
 ) -> ApiResponse {
     let (path, query) = split_url(url);
     if path == "/health" || path == format!("{API_PREFIX}/health") {
@@ -346,6 +347,14 @@ fn handle_request(
         // and tells well-behaved clients to back off rather than
         // retry instantly the way 401 would.
         return err(503, "API server is disabled in Settings → API Server");
+    }
+    if let Some((id, action)) = local_sources::route(method, &path) {
+        // These endpoints can change the active document or start billable work.
+        // Ignore forwarding headers and never accept credentials in the URL.
+        if !local_sources::allowed(peer, is_token_authorized(app, "", headers)) {
+            return err(401, "Unauthorized");
+        }
+        return local_sources::handle(app, id, action, body);
     }
     if is_token_required_request(&method, &path) && !is_token_authorized(app, query, headers) {
         return err(401, "Unauthorized");

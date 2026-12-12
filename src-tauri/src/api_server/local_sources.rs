@@ -1,93 +1,329 @@
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
+//! Narrow, authenticated bridge to the main webview. Only the UI owns the
+//! active ingest queue, its pause state and the project-switch lifecycle.
+use super::{api_path_parts, err, load_projects, ok, read_project_id, ApiResponse, ProjectEntry};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::{BufRead, BufReader, ErrorKind, Read};
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::{mpsc, LazyLock, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, Webview};
+use tiny_http::Method;
+use uuid::Uuid;
+use walkdir::WalkDir;
 
-    #[test]
-    fn only_post_to_explicit_routes_uses_the_local_bridge() {
-        for (endpoint, action) in [
-            ("sources/status", Action::Status),
-            ("sources/enqueue", Action::Enqueue),
-            ("pages/open", Action::Open),
-        ] {
-            let path = format!("/api/v1/projects/id/{endpoint}");
-            assert_eq!(route(&Method::Post, &path), Some(("id", action)));
-            assert_eq!(route(&Method::Get, &path), None);
-        }
-        assert_eq!(route(&Method::Post, "/api/v1/projects/id/sources/rescan"), None);
+const INVALID_PATH: &str = "Invalid or inaccessible project file";
+const UNAVAILABLE: &str = "Project unavailable";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Action {
+    Status,
+    Enqueue,
+    Open,
+}
+
+pub(super) fn route<'a>(method: &Method, path: &'a str) -> Option<(&'a str, Action)> {
+    if *method != Method::Post {
+        return None;
     }
-
-    #[test]
-    fn local_credentials_must_come_from_header_and_loopback_socket() {
-        let local = "127.0.0.1:42".parse().unwrap();
-        let other = "192.0.2.1:42".parse().unwrap();
-        let v6 = "[::1]:42".parse().unwrap();
-        assert!(allowed(Some(&local), true));
-        assert!(allowed(Some(&v6), true));
-        assert!(!allowed(Some(&local), false));
-        assert!(!allowed(Some(&other), true));
-        assert!(!allowed(None, true));
-    }
-
-    #[test]
-    fn request_validates_its_action_paths_and_batch_size() {
-        let root = super::super::tests::test_project_dir();
-        fs::create_dir_all(root.join("raw/sources")).unwrap();
-        fs::write(root.join("raw/sources/a.pdf"), "a").unwrap();
-        fs::write(root.join("wiki/a.md"), "# a").unwrap();
-        let make = |action, value: Value| parse(&root, action, &value.to_string());
-        assert!(make(Action::Open, json!({"path":"wiki/a.md"})).is_ok());
-        let batch = make(Action::Enqueue, json!({"paths":["raw/sources/a.pdf"],"retry":true})).unwrap();
-        assert!(batch.retry);
-        assert!(make(Action::Status, json!({"paths":["raw/sources/missing.pdf"]})).is_ok());
-        assert!(make(Action::Enqueue, json!({"paths":["raw/sources/missing.pdf"]})).is_err());
-        assert!(make(Action::Status, json!({"paths":[]})).is_err());
-        assert!(make(Action::Status, json!({"paths":vec!["raw/sources/a.pdf";101]})).is_err());
-        assert!(make(Action::Status, json!({"paths":["raw/sources/a.pdf"],"projectPath":"/"})).is_err());
-        for path in ["wiki/a.md","/raw/sources/a.pdf","raw/sources/./a.pdf",
-            "raw/sources/../a.pdf","raw/sources/a.pdf:ads.pdf","raw/sources/a.pdf\\b.pdf",
-            "raw/sources//a.pdf", "raw/sources/invalid.txt"] {
-            assert!(make(Action::Status, json!({"paths":[path]})).is_err());
-        }
-        assert!(make(Action::Open, json!({"path":"wiki/../wiki/a.md"})).is_err());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn headers_contain_frontmatter_only_and_ignore_links() {
-        let root = super::super::tests::test_project_dir();
-        let dir = root.join("wiki/sources/sub");
-        fs::create_dir_all(&dir).unwrap();
-        let header = "---\nsources: [a.pdf]\n---\n";
-        fs::write(dir.join("a.md"), format!("{header}# body")).unwrap();
-        fs::write(dir.join("other.txt"), header).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::symlink;
-            symlink(dir.join("a.md"),dir.join("b.md")).unwrap();
-            symlink(&dir,root.join("wiki/sources/link")).unwrap();
-            assert!(check_path(&root, "wiki/sources/link/a.md", Action::Open).is_err());
-            assert!(check_path(&root, "wiki/sources/sub/b.md", Action::Open).is_err());
-        }
-        let result = headers(&root).unwrap();
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].path, "wiki/sources/sub/a.md");
-        assert_eq!(result[0].header, header);
-        fs::write(dir.join("bad.md"), format!("---\n{}\n---\n", "a".repeat(65536))).unwrap();
-        assert!(headers(&root).is_err());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn replies_are_consumed_once_and_abandoned_requests_are_removed() {
-        let (pending, receiver) = Pending::register().unwrap();
-        assert!(complete("unrelated", json!({"ok":true})).is_err());
-        assert!(complete(&pending.id, json!({"ok":true})).is_ok());
-        assert!(complete(&pending.id, json!({"ok":true})).is_err());
-        assert_eq!(receiver.try_recv().unwrap(), json!({"ok":true}));
-        let (abandoned, _receiver) = Pending::register().unwrap();
-        let id = abandoned.id.clone();
-        drop(abandoned);
-        assert!(complete(&id, json!({"ok":true})).is_err());
+    match api_path_parts(path)?.as_slice() {
+        ["projects", id, "sources", "status"] => Some((*id, Action::Status)),
+        ["projects", id, "sources", "enqueue"] => Some((*id, Action::Enqueue)),
+        ["projects", id, "pages", "open"] => Some((*id, Action::Open)),
+        _ => None,
     }
 }
+
+pub(super) fn allowed(peer: Option<&SocketAddr>, authenticated: bool) -> bool {
+    authenticated && peer.is_some_and(|p| p.ip().is_loopback())
+}
+
+// Do not use the current project or accept absolute path aliases. Registering
+// a second folder with the same ID must not redirect a queued job.
+fn project(app: &AppHandle, id: &str) -> Result<ProjectEntry, &'static str> {
+    if id.is_empty()
+        || id.eq_ignore_ascii_case("current")
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    {
+        return Err(UNAVAILABLE);
+    }
+    let mut projects = load_projects(app).into_iter().filter(|p| p.id == id);
+    let p = projects.next().ok_or(UNAVAILABLE)?;
+    let root = Path::new(&p.path);
+    if projects.next().is_some()
+        || !root.is_absolute()
+        || !root.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+    {
+        return Err(UNAVAILABLE);
+    }
+    if confined_file(root, ".llm-wiki/project.json")?
+        && read_project_id(&p.path).as_deref() != Some(id)
+    {
+        return Err(UNAVAILABLE);
+    }
+    for file in [".llm-wiki/ingest-queue.json", ".llm-wiki/ingest-cache.json"] {
+        confined_file(root, file)?;
+    }
+    Ok(p)
+}
+
+// Each component must be a real directory or a regular file. Missing entries
+// are distinct from broken links, permission failures and other I/O errors.
+fn confined_file(root: &Path, rel: &str) -> Result<bool, &'static str> {
+    for part in rel.split('/') {
+        if matches!(part, "" | "." | "..")
+            || part.contains(['\\', ':'])
+            || part.chars().any(char::is_control)
+            || part.ends_with(['.', ' '])
+        {
+            return Err(INVALID_PATH);
+        }
+    }
+    let mut path = root.to_path_buf();
+    let mut parts = rel.split('/').peekable();
+    while let Some(part) = parts.next() {
+        path.push(part);
+        match path.symlink_metadata() {
+            Ok(meta) if parts.peek().is_none() && meta.is_file() => return Ok(true),
+            Ok(meta) if parts.peek().is_some() && meta.is_dir() => (),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            _ => return Err(INVALID_PATH),
+        }
+    }
+    Err(INVALID_PATH)
+}
+
+fn check_path(root: &Path, rel: &str, action: Action) -> Result<(), &'static str> {
+    let (prefix, extension) = match action {
+        Action::Open => ("wiki/", ".md"),
+        _ => ("raw/sources/", ".pdf"),
+    };
+    if !rel.starts_with(prefix)
+        || !rel.to_ascii_lowercase().ends_with(extension)
+        || (!confined_file(root, rel)? && action != Action::Status)
+    {
+        return Err(INVALID_PATH);
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Batch {
+    paths: Vec<String>,
+    #[serde(default)]
+    retry: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Page {
+    path: String,
+}
+
+fn parse(root: &Path, action: Action, body: &str) -> Result<Batch, &'static str> {
+    let batch = if action == Action::Open {
+        let page: Page = serde_json::from_str(body).map_err(|_| "Expected a page path")?;
+        Batch {
+            paths: vec![page.path],
+            retry: false,
+        }
+    } else {
+        serde_json::from_str(body).map_err(|_| "Expected source paths")?
+    };
+    if !(1..=100).contains(&batch.paths.len()) || (batch.retry && action != Action::Enqueue) {
+        return Err("Invalid batch size or retry flag");
+    }
+    let mut seen = HashSet::new();
+    for path in &batch.paths {
+        if !seen.insert(path) {
+            return Err("Duplicate source path");
+        }
+        check_path(root, path, action)?;
+    }
+    Ok(batch)
+}
+
+// The HTTP request thread waits, never the main thread. Removing the random
+// ticket before delivery makes replies single-use, even on duplicate events.
+static PENDING: LazyLock<Mutex<HashMap<String, mpsc::Sender<Value>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+struct Pending {
+    id: String,
+}
+
+impl Pending {
+    fn register() -> Result<(Self, mpsc::Receiver<Value>), ()> {
+        let mut pending = PENDING.lock().map_err(|_| ())?;
+        if pending.len() >= 8 {
+            return Err(());
+        }
+        let id = Uuid::new_v4().to_string();
+        let (sender, receiver) = mpsc::channel();
+        pending.insert(id.clone(), sender);
+        Ok((Self { id }, receiver))
+    }
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Ok(mut pending) = PENDING.lock() {
+            pending.remove(&self.id);
+        }
+    }
+}
+
+fn complete(id: &str, result: Value) -> Result<(), &'static str> {
+    let error = "Unknown or expired request";
+    let sender = PENDING.lock().map_err(|_| error)?.remove(id).ok_or(error)?;
+    sender.send(result).map_err(|_| error)
+}
+
+#[tauri::command]
+pub(crate) fn complete_local_source_request(
+    webview: Webview,
+    request_id: String,
+    result: Value,
+) -> Result<(), &'static str> {
+    if webview.label() != "main" {
+        return Err("Invalid sender");
+    }
+    complete(&request_id, result)
+}
+
+pub(super) fn handle(app: &AppHandle, id: &str, action: Action, body: &str) -> ApiResponse {
+    let Ok(p) = project(app, id) else {
+        return err(404, UNAVAILABLE);
+    };
+    let batch = match parse(Path::new(&p.path), action, body) {
+        Ok(batch) => batch,
+        Err(message) => return err(400, message),
+    };
+    let Ok((ticket, receiver)) = Pending::register() else {
+        return err(503, "Too many pending requests");
+    };
+    let payload = json!({
+        "action": action,
+        "requestId": ticket.id,
+        "projectId": p.id,
+        "projectPath": p.path,
+        "paths": batch.paths,
+        "retry": batch.retry,
+    });
+    if app
+        .emit_to("main", "local-source-request", payload)
+        .is_err()
+    {
+        return err(503, "Desktop unavailable");
+    }
+    let Ok(result) = receiver.recv_timeout(Duration::from_secs(20)) else {
+        return err(504, "Desktop did not confirm the request");
+    };
+    if result.get("ok").and_then(Value::as_bool) != Some(true) {
+        return err(409, "Desktop could not complete the request");
+    }
+    if action == Action::Open {
+        let Some(window) = app.get_webview_window("main") else {
+            return err(503, "Window unavailable");
+        };
+        if window
+            .unminimize()
+            .and_then(|_| window.show())
+            .and_then(|_| window.set_focus())
+            .is_err()
+        {
+            return err(503, "Cannot activate window");
+        }
+    }
+    ok(result)
+}
+
+#[derive(Serialize)]
+pub(crate) struct SourceHeader {
+    path: String,
+    header: String,
+}
+
+// Fetch in one command, without sending document bodies to the renderer or
+// walking linked directories. An incomplete read must never look like proof
+// that the source has not yet been ingested.
+fn headers(root: &Path) -> Result<Vec<SourceHeader>, &'static str> {
+    let mut folder = root.to_path_buf();
+    for part in ["wiki", "sources"] {
+        folder.push(part);
+        match folder.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => (),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            _ => return Err(INVALID_PATH),
+        }
+    }
+    let mut rows = Vec::new();
+    let mut remaining = 32 * 1024 * 1024_usize;
+    for entry in WalkDir::new(&folder).follow_root_links(false) {
+        let entry = entry.map_err(|_| INVALID_PATH)?;
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let path = entry
+            .path()
+            .strip_prefix(root)
+            .ok()
+            .and_then(Path::to_str)
+            .ok_or(INVALID_PATH)?
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        if !path.ends_with(".md") {
+            continue;
+        }
+        check_path(root, &path, Action::Open)?;
+        let file = fs::File::open(entry.path()).map_err(|_| INVALID_PATH)?;
+        let mut reader = BufReader::new(file).take(65536);
+        let mut header = String::new();
+        loop {
+            let start = header.len();
+            let bytes = reader.read_line(&mut header).map_err(|_| INVALID_PATH)?;
+            let delimiter = header[start..].trim_start_matches('\u{feff}').trim_end() == "---";
+            if start == 0 && !delimiter {
+                break;
+            }
+            if bytes == 0 {
+                return Err("Incomplete or oversized source header");
+            }
+            if start > 0 && delimiter {
+                remaining = remaining
+                    .checked_sub(header.len() + path.len())
+                    .ok_or("Header limit reached")?;
+                rows.push(SourceHeader { path, header });
+                break;
+            }
+        }
+    }
+    Ok(rows)
+}
+
+#[tauri::command]
+pub(crate) async fn list_local_source_headers(
+    app: AppHandle,
+    webview: Webview,
+    project_id: String,
+) -> Result<Vec<SourceHeader>, &'static str> {
+    if webview.label() != "main" {
+        return Err("Invalid sender");
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = project(&app, &project_id)?;
+        headers(Path::new(&p.path))
+    })
+    .await
+    .map_err(|_| "Could not read source headers")?
+}
+
+#[cfg(test)]
+#[path = "local_sources_tests.rs"]
+mod tests;

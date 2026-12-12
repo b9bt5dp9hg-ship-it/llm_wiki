@@ -1,0 +1,121 @@
+use super::*;
+use std::fs;
+
+#[test]
+fn only_post_to_explicit_routes_uses_the_local_bridge() {
+    for (endpoint, action) in [
+        ("sources/status", Action::Status),
+        ("sources/enqueue", Action::Enqueue),
+        ("pages/open", Action::Open),
+    ] {
+        let path = format!("/api/v1/projects/id/{endpoint}");
+        assert_eq!(route(&Method::Post, &path), Some(("id", action)));
+        assert_eq!(route(&Method::Get, &path), None);
+    }
+    assert_eq!(
+        route(&Method::Post, "/api/v1/projects/id/sources/rescan"),
+        None
+    );
+}
+
+#[test]
+fn local_credentials_must_come_from_header_and_loopback_socket() {
+    let local = "127.0.0.1:42".parse().unwrap();
+    let other = "192.0.2.1:42".parse().unwrap();
+    let v6 = "[::1]:42".parse().unwrap();
+    assert!(allowed(Some(&local), true));
+    assert!(allowed(Some(&v6), true));
+    assert!(!allowed(Some(&local), false));
+    assert!(!allowed(Some(&other), true));
+    assert!(!allowed(None, true));
+}
+
+#[test]
+fn request_validates_its_action_paths_and_batch_size() {
+    let root = super::super::tests::test_project_dir();
+    fs::create_dir_all(root.join("raw/sources")).unwrap();
+    fs::write(root.join("raw/sources/a.pdf"), "a").unwrap();
+    fs::write(root.join("wiki/a.md"), "# a").unwrap();
+    let make = |action, value: Value| parse(&root, action, &value.to_string());
+    assert!(make(Action::Open, json!({"path":"wiki/a.md"})).is_ok());
+    let batch = make(
+        Action::Enqueue,
+        json!({"paths":["raw/sources/a.pdf"],"retry":true}),
+    )
+    .unwrap();
+    assert!(batch.retry);
+    assert!(make(Action::Status, json!({"paths":["raw/sources/missing.pdf"]})).is_ok());
+    assert!(make(
+        Action::Enqueue,
+        json!({"paths":["raw/sources/missing.pdf"]})
+    )
+    .is_err());
+    assert!(make(Action::Status, json!({"paths":[]})).is_err());
+    assert!(make(
+        Action::Status,
+        json!({"paths":vec!["raw/sources/a.pdf";101]})
+    )
+    .is_err());
+    assert!(make(
+        Action::Status,
+        json!({"paths":["raw/sources/a.pdf"],"projectPath":"/"})
+    )
+    .is_err());
+    for path in [
+        "wiki/a.md",
+        "/raw/sources/a.pdf",
+        "raw/sources/./a.pdf",
+        "raw/sources/missing/../../../a.pdf",
+        "raw/sources/../a.pdf",
+        "raw/sources/a.pdf:ads.pdf",
+        "raw/sources/a.pdf\\b.pdf",
+        "raw/sources//a.pdf",
+        "raw/sources/invalid.txt",
+    ] {
+        assert!(make(Action::Status, json!({"paths":[path]})).is_err());
+    }
+    assert!(make(Action::Open, json!({"path":"wiki/../wiki/a.md"})).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn headers_contain_frontmatter_only_and_ignore_links() {
+    let root = super::super::tests::test_project_dir();
+    let dir = root.join("wiki/sources/sub");
+    fs::create_dir_all(&dir).unwrap();
+    let header = "---\nsources: [a.pdf]\n---\n";
+    fs::write(dir.join("a.md"), format!("{header}# body")).unwrap();
+    fs::write(dir.join("other.txt"), header).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(dir.join("a.md"), dir.join("b.md")).unwrap();
+        symlink(&dir, root.join("wiki/sources/link")).unwrap();
+        assert!(check_path(&root, "wiki/sources/link/a.md", Action::Open).is_err());
+        assert!(check_path(&root, "wiki/sources/sub/b.md", Action::Open).is_err());
+    }
+    let result = headers(&root).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].path, "wiki/sources/sub/a.md");
+    assert_eq!(result[0].header, header);
+    fs::write(
+        dir.join("bad.md"),
+        format!("---\n{}\n---\n", "a".repeat(65536)),
+    )
+    .unwrap();
+    assert!(headers(&root).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn replies_are_consumed_once_and_abandoned_requests_are_removed() {
+    let (pending, receiver) = Pending::register().unwrap();
+    assert!(complete("unrelated", json!({"ok":true})).is_err());
+    assert!(complete(&pending.id, json!({"ok":true})).is_ok());
+    assert!(complete(&pending.id, json!({"ok":true})).is_err());
+    assert_eq!(receiver.try_recv().unwrap(), json!({"ok":true}));
+    let (abandoned, _receiver) = Pending::register().unwrap();
+    let id = abandoned.id.clone();
+    drop(abandoned);
+    assert!(complete(&id, json!({"ok":true})).is_err());
+}
