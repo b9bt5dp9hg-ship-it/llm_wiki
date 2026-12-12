@@ -67,6 +67,30 @@ fn local_credentials_must_come_from_header_and_loopback_socket() {
 }
 
 #[test]
+fn source_case_matches_disk_without_folding_distinct_names_or_rejecting_nfd() {
+    let root = super::super::tests::test_project_dir();
+    let folder = root.join("raw/sources/Letters");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("Report.pdf"), "a").unwrap();
+    fs::write(folder.join("café.pdf"), "b").unwrap();
+    let alias = "raw/sources/Letters/report.pdf";
+    let mut names = HashMap::new();
+    assert!(check_spelling(&root, alias, &mut names).is_err());
+    assert!(check_spelling(&root, "raw/sources/letters/Report.pdf", &mut names).is_err());
+    assert!(check_spelling(&root, "raw/sources/Letters/cafe\u{301}.pdf", &mut names).is_ok());
+    let body = json!({"paths": [alias]}).to_string();
+    assert!(parse(&root, Action::Enqueue, &body).is_err());
+    if root.join(alias).exists() {
+        assert!(parse(&root, Action::Status, &body).is_err());
+    } else {
+        fs::write(root.join(alias), "different").unwrap();
+        let both = json!({"paths": [alias, "raw/sources/Letters/Report.pdf"]}).to_string();
+        assert!(parse(&root, Action::Enqueue, &both).is_ok());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn request_validates_its_action_paths_and_batch_size() {
     let root = super::super::tests::test_project_dir();
     fs::create_dir_all(root.join("raw/sources")).unwrap();

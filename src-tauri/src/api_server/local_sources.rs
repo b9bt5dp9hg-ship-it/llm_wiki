@@ -3,15 +3,16 @@
 use super::{api_path_parts, err, load_projects, ok, read_project_id, ApiResponse, ProjectEntry};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, LazyLock, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, Webview};
 use tiny_http::Method;
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 use walkdir::WalkDir;
 
@@ -105,16 +106,47 @@ fn confined_file(root: &Path, rel: &str) -> Result<bool, &'static str> {
     Err(INVALID_PATH)
 }
 
-fn check_path(root: &Path, rel: &str, action: Action) -> Result<(), &'static str> {
+fn check_path(root: &Path, rel: &str, action: Action) -> Result<bool, &'static str> {
     let (prefix, extension) = match action {
         Action::Open => ("wiki/", ".md"),
         _ => ("raw/sources/", ".pdf"),
     };
-    if !rel.starts_with(prefix)
-        || !rel.to_ascii_lowercase().ends_with(extension)
-        || (!confined_file(root, rel)? && action != Action::Status)
-    {
+    if !rel.starts_with(prefix) || !rel.to_ascii_lowercase().ends_with(extension) {
         return Err(INVALID_PATH);
+    }
+    let exists = confined_file(root, rel)?;
+    if !exists && action != Action::Status {
+        return Err(INVALID_PATH);
+    }
+    Ok(exists)
+}
+
+// Case-insensitive lookups may succeed for an alias the queue would see as
+// a distinct key. Match each component against real directory entries, once
+// per directory per batch. Canonically equivalent Unicode remains valid.
+fn check_spelling(
+    root: &Path,
+    rel: &str,
+    names: &mut HashMap<PathBuf, HashSet<String>>,
+) -> Result<(), &'static str> {
+    let mut parent = root.to_path_buf();
+    for part in rel.split('/') {
+        let entries = match names.entry(parent.clone()) {
+            Entry::Occupied(slot) => slot.into_mut(),
+            Entry::Vacant(slot) => {
+                let mut found = HashSet::new();
+                for entry in fs::read_dir(&parent).map_err(|_| INVALID_PATH)? {
+                    if let Some(name) = entry.map_err(|_| INVALID_PATH)?.file_name().to_str() {
+                        found.insert(name.nfc().collect());
+                    }
+                }
+                slot.insert(found)
+            }
+        };
+        if !entries.contains(&part.nfc().collect::<String>()) {
+            return Err(INVALID_PATH);
+        }
+        parent.push(part);
     }
     Ok(())
 }
@@ -147,11 +179,14 @@ fn parse(root: &Path, action: Action, body: &str) -> Result<Batch, &'static str>
         return Err("Invalid batch size or retry flag");
     }
     let mut seen = HashSet::new();
+    let mut names = HashMap::new();
     for path in &batch.paths {
         if !seen.insert(path) {
             return Err("Duplicate source path");
         }
-        check_path(root, path, action)?;
+        if check_path(root, path, action)? && action != Action::Open {
+            check_spelling(root, path, &mut names)?;
+        }
     }
     Ok(batch)
 }
