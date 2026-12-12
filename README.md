@@ -472,6 +472,28 @@ After install, the agent can answer prompts like "what does my LLM Wiki say abou
 - **Skill repo**: <https://github.com/nashsu/llm_wiki_skill>
 - **Trigger discipline**: it intentionally does **not** trigger on generic "search my notes" / "check my Obsidian / Notion / Logseq" — only when you explicitly name LLM Wiki / `my wiki` / `知识库`.
 
+### Project inbox and local source API
+
+Open **Inbox** in the project sidebar. Choose a folder to narrow the list to a collection. The app remembers that filter separately for each project. Switch between German and English in the inbox header.
+
+**Today** and **Last 7 days** use local calendar days. Dates come from file creation time where available, with modification time as a fallback. **Needs review** collects documents with missing or ambiguous evidence and interrupted imports. Open a PDF, inspect its source pages, or search for related records. Browsing the inbox does not enqueue documents.
+
+#### Local integration
+
+Use the existing API server on loopback. Send the configured token in the Authorization Bearer header. These three routes always require both loopback and header authentication, including when LAN access is enabled. Use a project ID from GET /api/v1/projects and verify its registered path. The current-project alias is unavailable for these operations.
+
+All three requests use POST under `/api/v1/projects/{id}/` with a JSON body. Paths are relative to the project. Symlinks and traversal are rejected. The desktop window must be available to confirm each request.
+
+| Route | Request | Result |
+| --- | --- | --- |
+| `sources/status` | `{"paths":["raw/sources/forms/example.pdf"]}` | Read up to 100 source states. |
+| `sources/enqueue` | `{"paths":["raw/sources/forms/example.pdf"],"retry":true}` | Ensure work is queued. Retry applies to failed tasks only. A matching project marker is required. |
+| `pages/open` | `{"path":"wiki/sources/example.md"}` | Open an existing page after an explicit user action. Unsaved work can block navigation. |
+
+For source requests, inspect each item in `items`. Each has a path, status, candidate pages and an optional transient failure flag. A PDF may be absent, missing a page, pending, processing, paused, cancelled, failed, ambiguous or ready. A single verified page and no unresolved ingest are required for ready. A cache entry by itself is insufficient. Work queued for an inactive project starts when the project is opened. Recheck status after any timeout before retrying.
+
+For private keyword searches, first check `localSourceKeywordOnly` on GET /api/v1/health. When true, set `keywordOnly` to true in the existing project search request to skip query embeddings. Fall back to local file search when this capability is unavailable.
+
 ## Project Structure
 
 ```
