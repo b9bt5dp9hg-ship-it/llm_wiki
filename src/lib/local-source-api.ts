@@ -5,7 +5,7 @@ import { confineCachedWrittenPath, loadCache } from "./ingest-cache"
 import type { IngestTask } from "./ingest-queue"
 import { getRelativePath, isAbsolutePath, normalizePath } from "./path-utils"
 import { sourceSummarySlugCandidatesFromIdentity } from "./source-identity"
-import { parseSources } from "./sources-merge"
+import { parseFrontmatter } from "./frontmatter"
 import { isUsageLimitError } from "./usage-limit"
 
 export interface SourceRequest {
@@ -38,7 +38,9 @@ export function sourcePages(req: Pick<SourceRequest, "projectPath" | "paths">, h
   const index = new Map<string, Set<string>>()
   for (const { path, header } of headers) {
     if (!path.startsWith("wiki/sources/") || confineCachedWrittenPath(req.projectPath, path) !== path) continue
-    for (const ref of parseSources(header.replace(/^\uFEFF/, ""))) {
+    const refs = parseFrontmatter(header).frontmatter?.sources
+    if (!refs) continue
+    for (const ref of Array.isArray(refs) ? refs : [refs]) {
       const key = identity(ref, req.projectPath)
       if (!index.has(key)) index.set(key, new Set())
       index.get(key)!.add(path)
@@ -63,7 +65,6 @@ export function sourceStatus(path: string, pages: string[], queue: IngestTask[],
   const tasks = queue.filter((t) => t.sourcePath.normalize() === path.normalize())
   if (tasks.some((t) => t.status === "processing")) return { path, pages, status: "processing" }
   if (tasks.some((t) => t.status === "pending")) return { path, pages, status: paused ? "paused" : "pending" }
-  if (pages.length) return { path, pages, status: pages.length === 1 ? "ready" : "ambiguous" }
   if (tasks.some((t) => t.status === "cancelled")) return { path, pages, status: "cancelled" }
   const failed = tasks.find((t) => t.status === "failed")
   if (failed) {
@@ -72,7 +73,22 @@ export function sourceStatus(path: string, pages: string[], queue: IngestTask[],
       /network|timed?\s*out|timeout|econnreset|temporarily unavailable|\b50[234]\b/i.test(error)
     return { path, pages, status: "failed", transient }
   }
+  if (pages.length) return { path, pages, status: pages.length === 1 ? "ready" : "ambiguous" }
   return { path, pages, status: paused ? "paused" : "missing" }
+}
+
+// UI and external navigation share a single transition. Reject overlapping
+// switches instead of allowing an outgoing flush of half-hydrated stores.
+export function createProjectTransition() {
+  let busy = false
+  return {
+    isBusy: () => busy,
+    async run(work: () => Promise<void>) {
+      if (busy) throw new Error("project_busy")
+      busy = true
+      try { await work() } finally { busy = false }
+    },
+  }
 }
 
 export async function openRequestedPage(
@@ -109,9 +125,12 @@ async function resolveSources(req: SourceRequest): Promise<SourceItem[]> {
   ])
   const pages = sourcePages(req, headers, cache?.entries ?? {})
   const files = req.action === "enqueue" ? paths
-    .filter((path, i) => exists[i] && !pages.get(path)?.length)
+    .filter((_, i) => exists[i])
     .map((sourcePath) => ({ sourcePath, folderContext: folderContextForSourcePath(sourcePath) })) : []
-  const { tasks, paused } = await localSourceQueue(projectId, projectPath, files, req.retry)
+  // A partial page can survive a failed ingest. The queue checks both the
+  // retry flag and current task state atomically before accepting such paths.
+  const withPages = new Set(paths.filter((path) => pages.get(path)?.length))
+  const { tasks, paused } = await localSourceQueue(projectId, projectPath, files, req.retry, withPages)
   return paths.map((path, i) => exists[i]
     ? sourceStatus(path, pages.get(path)!, tasks, paused)
     : { path, pages: [], status: "absent" })

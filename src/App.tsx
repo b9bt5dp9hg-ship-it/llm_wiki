@@ -7,7 +7,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { useChatStore } from "@/stores/chat-store"
 import { BASE_FONT_SIZE_PX, useZoomStore } from "@/stores/zoom-store"
 import { openProject, readFile } from "@/commands/fs"
-import { listenForLocalSources, openRequestedPage } from "@/lib/local-source-api"
+import { createProjectTransition, listenForLocalSources, openRequestedPage } from "@/lib/local-source-api"
 import { normalizePath } from "@/lib/path-utils"
 import { previewHasUnsavedEdits } from "@/lib/preview-file-session"
 import { getLastProject, getRecentProjects, saveLastProject, loadLlmConfig, loadLanguage, loadSearchApiConfig, loadEmbeddingConfig, loadMineruConfig, loadMultimodalConfig, loadOutputLanguage, loadProviderConfigs, loadCustomLlmPresets, loadActivePresetId, loadTaskModelRouting, loadProjectLlmOverride, loadProxyConfig, loadScheduledImportConfig, saveScheduledImportConfig, loadSourceWatchAllProjects, loadSourceWatchConfig, loadApiConfig, loadGeneralConfig, loadZoomLevel } from "@/lib/project-store"
@@ -16,7 +16,6 @@ import {
   hydrateProjectSideStores,
   snapshotLintHydration,
   snapshotReviewHydration,
-  type SideStoreHydrationBaseline,
 } from "@/lib/hydrate-project-side-stores"
 import { setupAutoSave } from "@/lib/auto-save"
 import { startClipWatcher } from "@/lib/clip-watcher"
@@ -42,6 +41,7 @@ function App() {
   const zoomLevel = useZoomStore((s) => s.level)
   const [showCreateDialog, setShowCreateDialog] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [projectTransition] = useState(createProjectTransition)
 
   function isCurrentProject(proj: WikiProject): boolean {
     const current = useWikiStore.getState().project
@@ -418,25 +418,31 @@ function App() {
   }, [])
 
   async function handleProjectOpened(proj: WikiProject) {
+    await projectTransition.run(() => loadProject(proj))
+  }
+
+  async function loadProject(proj: WikiProject, beforeReset?: () => void) {
     // Flush the OUTGOING project's review/lint/chat state to disk and suspend
     // auto-save before reset empties the stores — otherwise the debounced
     // writers would persist empty arrays back over the old project's pending
     // review / deep-research items.
     const { runWithSuspendedAutoSave } = await import("@/lib/auto-save")
-    let reviewBaseline: SideStoreHydrationBaseline | undefined
-    let lintBaseline: SideStoreHydrationBaseline | undefined
+    let resetStarted = false
     await runWithSuspendedAutoSave(async () => {
       // Clear all per-project state BEFORE loading new project data
       // to prevent cross-project contamination. MUST be awaited so the
       // ingest queue / graph cache are actually cleared before the new
       // project's state is populated.
       const { resetProjectState } = await import("@/lib/reset-project-state")
+      // A draft may have appeared while the old project was flushing.
+      beforeReset?.()
+      resetStarted = true
       await resetProjectState()
       // Snapshot empty-store generations before restoreQueue / ingest can
       // mutate review or lint. Delayed disk hydration must merge against
       // this baseline instead of blindly replacing later live items.
-      reviewBaseline = snapshotReviewHydration()
-      lintBaseline = snapshotLintHydration()
+      const reviewBaseline = snapshotReviewHydration()
+      const lintBaseline = snapshotLintHydration()
 
       setProject(proj)
       const projectLlmOverride = await loadProjectLlmOverride(proj.id)
@@ -574,7 +580,10 @@ function App() {
       // empty store created by resetProjectState() can be persisted over
       // conversations.json before the deferred loader restores old chats.
       await hydrateProjectChatStore(proj)
+      // Keep saving suspended until all stores have merged their disk state.
+      await hydrateProjectSideStores(proj, { review: reviewBaseline, lint: lintBaseline })
     }, () => {
+      if (!resetStarted) return
       // If project loading fails after resetProjectState() and before persisted
       // review/lint/chat state has been restored, do not leave auto-save armed
       // against a half-loaded project with empty stores.
@@ -583,14 +592,6 @@ function App() {
       setSelectedFile(null)
     })
     void hydrateScheduledImportAfterOpen(proj)
-    // Heavy side-store hydration happens after the project shell is allowed
-    // to render. Each write has a stale-project guard so a fast project switch
-    // cannot apply old review/lint/chat state to the new project. The post-reset
-    // generation snapshot keeps same-project ingest/user mutations from being
-    // overwritten by the delayed disk load.
-    if (reviewBaseline && lintBaseline) {
-      void hydrateProjectSideStores(proj, { review: reviewBaseline, lint: lintBaseline })
-    }
   }
 
   useEffect(() => {
@@ -599,6 +600,7 @@ function App() {
       const assertSaved = () => {
         if (previewHasUnsavedEdits() || useChatStore.getState().isStreaming) throw new Error("editor_busy")
       }
+      if (projectTransition.isBusy()) throw new Error("project_busy")
       assertSaved()
       const matches = (project: WikiProject | null) =>
         project?.id === request.projectId && normalizePath(project.path) === normalizePath(request.projectPath)
@@ -609,10 +611,11 @@ function App() {
           const validated = await openProject(request.projectPath)
           if (!matches(validated) || previous !== useWikiStore.getState().project) throw new Error("project_changed")
           assertSaved()
-          await handleProjectOpened(validated)
+          await projectTransition.run(() => loadProject(validated, assertSaved))
         },
         readFile,
         (path, content) => {
+          if (projectTransition.isBusy()) throw new Error("project_busy")
           assertSaved()
           useWikiStore.getState().openFileInPreview(path, content)
         },
@@ -646,6 +649,11 @@ function App() {
   }
 
   async function handleSwitchProject() {
+    if (projectTransition.isBusy()) return
+    await projectTransition.run(exitProject)
+  }
+
+  async function exitProject() {
     // Persist outgoing review/lint/chat before tearing anything down. A failed
     // flush must abort the switch so resetProjectState() cannot discard the
     // in-memory copy of data that never reached disk.

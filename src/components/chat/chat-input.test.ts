@@ -121,3 +121,11 @@ describe("chat autocomplete accessibility", () => {
     expect(source).toMatch(/aria-activedescendant=/)
   })
 })
+
+it("keeps local drafts, images and selected context protected from external navigation", async () => {
+  const { hasPendingChatInput } = await import("./chat-input")
+  expect(hasPendingChatInput("", 0, 0)).toBe(false)
+  expect(hasPendingChatInput("draft", 0, 0)).toBe(true)
+  expect(hasPendingChatInput("", 1, 0)).toBe(true)
+  expect(hasPendingChatInput("", 0, 1)).toBe(true)
+})

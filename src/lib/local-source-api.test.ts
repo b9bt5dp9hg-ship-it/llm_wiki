@@ -84,3 +84,35 @@ it("ignores forged events and opens only the request claimed from the desktop", 
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(() => {}) }))
 vi.mock("@tauri-apps/api/core", async (original) => ({ ...await original<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn().mockResolvedValue(undefined) }))
+
+it("recognizes brackets inside a quoted YAML source path", () => {
+  const name = "raw/sources/a/invoice [2026].pdf"
+  const matches = sourcePages({ ...request, paths: [name] }, [{
+    path: page, header: '---\nsources: ["a/invoice [2026].pdf"]\n---',
+  }], {})
+  expect(matches.get(name)).toEqual([page])
+})
+
+it("never hides an interrupted or failed ingest behind an existing page", () => {
+  const task = { sourcePath: source, status: "pending" } as IngestTask
+  expect(sourceStatus(source, [page], [task], true).status).toBe("paused")
+  expect(sourceStatus(source, [page], [{ ...task, status: "cancelled" }], false).status).toBe("cancelled")
+  expect(sourceStatus(source, [page], [{ ...task, status: "failed", error: "timeout" }], false))
+    .toMatchObject({ status: "failed", pages: [page], transient: true })
+})
+
+it("prevents an outgoing flush during project hydration and unlocks after errors", async () => {
+  const { createProjectTransition } = await import("./local-source-api")
+  const { createDeferred } = await import("@/test-helpers/deferred")
+  const hydrate = createDeferred<void>()
+  const gate = createProjectTransition()
+  const first = gate.run(() => hydrate.promise)
+  const flush = vi.fn().mockResolvedValue(undefined)
+  await expect(gate.run(flush)).rejects.toThrow("project_busy")
+  expect(flush).not.toHaveBeenCalled()
+  hydrate.resolve()
+  await first
+  await expect(gate.run(async () => { throw Error("offline") })).rejects.toThrow("offline")
+  await gate.run(flush)
+  expect(flush).toHaveBeenCalledTimes(1)
+})
