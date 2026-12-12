@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "@/commands/fs"
+import { readFile, writeFile, fileExists } from "@/commands/fs"
 import { autoIngest } from "./ingest"
 import { normalizePath, isAbsolutePath, getRelativePath, confineWikiFilePath } from "@/lib/path-utils"
 import { getProjectPathById } from "@/lib/project-identity"
@@ -99,6 +99,7 @@ let processedSinceDrain = false
 // cancels a long-running judgment instead of burning tokens.
 let sweepAbortController: AbortController | null = null
 let inactiveQueueWrite: Promise<void> = Promise.resolve()
+let switchingQueue = 0
 interface QueueWriteRequest {
   path: string
   snapshot: string
@@ -162,7 +163,7 @@ async function drainActiveQueueWrites(): Promise<void> {
   }
 }
 
-async function loadQueue(projectPath: string, projectId: string): Promise<IngestTask[]> {
+async function loadQueue(projectPath: string, projectId: string, strict = false): Promise<IngestTask[]> {
   try {
     const raw = await readFile(queueFilePath(projectPath))
     const tasks = JSON.parse(raw) as IngestTask[]
@@ -173,7 +174,10 @@ async function loadQueue(projectPath: string, projectId: string): Promise<Ingest
       ...t,
       projectId: t.projectId ?? projectId,
     }))
-  } catch {
+  } catch (error) {
+    // An API client must never replace a corrupt or unavailable queue with
+    // just the newly requested tasks. Only a genuinely new queue starts empty.
+    if (strict && await fileExists(queueFilePath(projectPath))) throw error
     return []
   }
 }
@@ -498,6 +502,65 @@ export async function enqueueInactiveProjectBatch(
   })
   await operation
   return written ? ids : []
+}
+
+/**
+ * Idempotent handoff from the local API. Unlike a file-change notification
+ * this is a request to ensure work exists, never to append a second pass.
+ * Check and update in one turn, sharing the inactive writer with file sync.
+ */
+export async function localSourceQueue(
+  projectId: string,
+  projectPath: string,
+  files: Array<{ sourcePath: string; folderContext: string }>,
+  retry: boolean,
+): Promise<{ tasks: IngestTask[]; paused: boolean }> {
+  const pp = normalizePath(projectPath)
+  const snapshot = (tasks: IngestTask[], stopped: boolean) => ({
+    tasks: tasks.filter((task) => task.projectId === projectId && task.status !== "done")
+      .map((task) => ({ ...task, sourcePath: getRelativePath(task.sourcePath, pp) })),
+    paused: stopped,
+  })
+  const apply = (tasks: IngestTask[]) => {
+    let changed = false
+    for (const { sourcePath, folderContext } of files) {
+      const source = confineRestoredSourcePath(sourcePath, pp)
+      if (!source) throw new Error("invalid_source")
+      const matching = tasks.filter((t) => t.projectId === projectId && t.status !== "done" &&
+        getRelativePath(t.sourcePath, pp).normalize() === source.normalize())
+      if (matching.length) {
+        if (!retry || matching.length !== 1 || matching[0].status !== "failed") continue
+        Object.assign(matching[0], { status: "pending", error: null, retryCount: 0 })
+      } else {
+        tasks.push({
+          id: generateId(), projectId, sourcePath: source, folderContext,
+          status: "pending", addedAt: Date.now(), error: null, retryCount: 0,
+        })
+      }
+      changed = true
+    }
+    return changed
+  }
+  if (switchingQueue) throw new Error("queue_busy")
+  if (currentProjectId === projectId) {
+    if (currentProjectPath !== pp) throw new Error("project_changed")
+    if (paused || blockedOnLlmConfig) return snapshot(queue, true)
+    const epoch = queueEpoch
+    if (apply(queue)) {
+      await saveQueue(pp)
+      if (epoch !== queueEpoch) throw new Error("project_changed")
+      processNext(projectId)
+    }
+    return snapshot(queue, paused || blockedOnLlmConfig)
+  }
+  const operation = inactiveQueueWrite.then(async () => {
+    const tasks = await loadQueue(pp, projectId, true)
+    if (switchingQueue || currentProjectId === projectId) throw new Error("queue_busy")
+    if (apply(tasks)) await writeFile(queueFilePath(pp), JSON.stringify(tasks, null, 2))
+    return snapshot(tasks, false)
+  })
+  inactiveQueueWrite = operation.then(() => {}, () => {})
+  return operation
 }
 
 /**
@@ -984,6 +1047,11 @@ export function clearQueueState(): void {
  * Must be `await`ed — the disk flush is async.
  */
 export async function pauseQueue(): Promise<void> {
+  switchingQueue++
+  try { await pauseCurrentQueue() } finally { switchingQueue-- }
+}
+
+async function pauseCurrentQueue(): Promise<void> {
   clearUsageLimitAutoResume()
   if (!currentProjectId || !currentProjectPath) {
     // Nothing to pause (no active project)
@@ -1061,6 +1129,11 @@ export async function restoreQueue(
   projectPath: string,
   _autoResume = true,
 ): Promise<void> {
+  switchingQueue++
+  try { await restoreCurrentQueue(projectId, projectPath) } finally { switchingQueue-- }
+}
+
+async function restoreCurrentQueue(projectId: string, projectPath: string): Promise<void> {
   queueEpoch += 1
   const pp = normalizePath(projectPath)
   // Defensive: reset in-memory state (should already be empty via

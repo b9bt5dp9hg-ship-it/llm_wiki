@@ -6,7 +6,10 @@ import i18n from "@/i18n"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useChatStore } from "@/stores/chat-store"
 import { BASE_FONT_SIZE_PX, useZoomStore } from "@/stores/zoom-store"
-import { openProject } from "@/commands/fs"
+import { openProject, readFile } from "@/commands/fs"
+import { listenForLocalSources, openRequestedPage } from "@/lib/local-source-api"
+import { normalizePath } from "@/lib/path-utils"
+import { previewHasUnsavedEdits } from "@/lib/preview-file-session"
 import { getLastProject, getRecentProjects, saveLastProject, loadLlmConfig, loadLanguage, loadSearchApiConfig, loadEmbeddingConfig, loadMineruConfig, loadMultimodalConfig, loadOutputLanguage, loadProviderConfigs, loadCustomLlmPresets, loadActivePresetId, loadTaskModelRouting, loadProjectLlmOverride, loadProxyConfig, loadScheduledImportConfig, saveScheduledImportConfig, loadSourceWatchAllProjects, loadSourceWatchConfig, loadApiConfig, loadGeneralConfig, loadZoomLevel } from "@/lib/project-store"
 import { loadChatHistory, loadChatPreferences } from "@/lib/persist"
 import {
@@ -589,6 +592,34 @@ function App() {
       void hydrateProjectSideStores(proj, { review: reviewBaseline, lint: lintBaseline })
     }
   }
+
+  useEffect(() => {
+    if (loading || !("__TAURI_INTERNALS__" in window)) return
+    const unlisten = listenForLocalSources(async (request) => {
+      const assertSaved = () => {
+        if (previewHasUnsavedEdits() || useChatStore.getState().isStreaming) throw new Error("editor_busy")
+      }
+      assertSaved()
+      const matches = (project: WikiProject | null) =>
+        project?.id === request.projectId && normalizePath(project.path) === normalizePath(request.projectPath)
+      await openRequestedPage(request,
+        () => matches(useWikiStore.getState().project),
+        async () => {
+          const previous = useWikiStore.getState().project
+          const validated = await openProject(request.projectPath)
+          if (!matches(validated) || previous !== useWikiStore.getState().project) throw new Error("project_changed")
+          assertSaved()
+          await handleProjectOpened(validated)
+        },
+        readFile,
+        (path, content) => {
+          assertSaved()
+          useWikiStore.getState().openFileInPreview(path, content)
+        },
+      )
+    }).catch(() => undefined)
+    return () => { void unlisten.then((stop) => stop?.()) }
+  }, [loading])
 
   async function handleSelectRecent(proj: WikiProject) {
     try {

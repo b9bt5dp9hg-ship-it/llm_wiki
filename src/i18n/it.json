@@ -883,6 +883,9 @@
         "endpointSearchNote": "Corpo JSON: { query, topK?, includeContent?, queryEmbedding? }. Usa il recupero condiviso per parole chiave e vettori quando gli embedding sono configurati.",
         "endpointGraphNote": "?q=…&nodeType=…&limit=N — grafo dei wikilink derivato da wiki/*.md.",
         "endpointRescanNote": "Avvia una nuova scansione lato backend con la tua configurazione di Monitoraggio fonti.",
+        "endpointSourceStatusNote": "Verifica i percorsi PDF e le pagine delle fonti. Solo in locale, richiede un token.",
+        "endpointSourceEnqueueNote": "Accoda i PDF mancanti una sola volta. Usa retry per riprovare dopo un errore. Solo in locale, richiede un token.",
+        "endpointOpenPageNote": "Apre una pagina wiki sul desktop. Solo in locale, richiede un token.",
         "endpointEmbedPageNote": "Indicizza una pagina wiki/*.md esistente. Corpo JSON: { path, force? }. Restituisce revisione e numero di blocchi scritti. Richiede sempre un token.",
         "endpointChatNote": "Chat Agent. Restituisce JSON per impostazione predefinita; usa stream: true o Accept: text/event-stream per SSE. Richiede sempre un token.",
         "endpointChatCancelNote": "Annulla il turno Agent attivo per una sessione. Richiede sempre un token."

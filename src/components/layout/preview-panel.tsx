@@ -6,7 +6,7 @@ import { getFileCategory, isBinary, isExtractedTextPreviewFile } from "@/lib/fil
 import { WikiEditor } from "@/components/editor/wiki-editor"
 import { FilePreview } from "@/components/editor/file-preview"
 import { getFileName } from "@/lib/path-utils"
-import { createPreviewFileSession, type PreviewFileWriteOutcome } from "@/lib/preview-file-session"
+import { createPreviewFileSession, registerPreviewEditor, type PreviewFileWriteOutcome } from "@/lib/preview-file-session"
 
 export function PreviewPanel() {
   const { t } = useTranslation()
@@ -22,6 +22,7 @@ export function PreviewPanel() {
   const navigatePreviewBack = useWikiStore((s) => s.navigatePreviewBack)
   const navigatePreviewForward = useWikiStore((s) => s.navigatePreviewForward)
   const loadSessionRef = useRef(createPreviewFileSession())
+  useEffect(() => registerPreviewEditor(loadSessionRef.current.hasUnsavedEdits), [])
   // Snapshot of what was most recently loaded from disk. Milkdown re-emits
   // `markdownUpdated` on initial parse (before the user types anything),
   // which used to trigger an auto-save that could write back a placeholder

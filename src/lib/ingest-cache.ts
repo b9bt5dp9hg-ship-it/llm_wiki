@@ -66,7 +66,7 @@ function cachePath(projectPath: string): string {
   return `${normalizePath(projectPath)}/.llm-wiki/ingest-cache.json`
 }
 
-async function loadCache(projectPath: string): Promise<CacheData> {
+export async function loadCache(projectPath: string): Promise<CacheData> {
   try {
     const raw = await readFile(cachePath(projectPath))
     return JSON.parse(raw) as CacheData
