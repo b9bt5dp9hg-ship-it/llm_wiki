@@ -65,12 +65,22 @@ fn inbox_opens_one_existing_pdf_without_retry_or_aliases() {
     fs::write(root.join("wiki/page.md"), "c").unwrap();
     let open = |body: Value| parse(&root, Action::Inbox, &body.to_string());
     let path = "raw/sources/Report.pdf";
-    let request = open(json!({"path":path})).unwrap();
+    let sha = "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb";
+    let request = open(json!({"path":path,"sha256":sha})).unwrap();
     assert_eq!(json!(Action::Inbox), "inbox");
     assert_eq!(request.paths, vec![path]);
     assert!(!request.retry);
-    assert!(open(json!({"paths":[path]})).is_err());
-    assert!(open(json!({"path":path,"retry":true})).is_err());
+    assert!(open(json!({"path":path})).is_err());
+    assert!(open(json!({"paths":[path],"sha256":sha})).is_err());
+    assert!(open(json!({"path":path,"sha256":sha,"retry":true})).is_err());
+    for wrong in [
+        sha.to_uppercase(),
+        "0".repeat(64),
+        "z".repeat(64),
+        sha[..63].to_string(),
+    ] {
+        assert!(open(json!({"path":path,"sha256":wrong})).is_err());
+    }
     for rejected in [
         "wiki/page.md",
         "raw/sources/notes.md",
@@ -78,13 +88,18 @@ fn inbox_opens_one_existing_pdf_without_retry_or_aliases() {
         "raw/sources/report.pdf",
         "raw/sources/../sources/Report.pdf",
     ] {
-        assert!(open(json!({"path":rejected})).is_err());
+        assert!(open(json!({"path":rejected,"sha256":sha})).is_err());
     }
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(folder.join("Report.pdf"), folder.join("link.pdf")).unwrap();
-        assert!(open(json!({"path":"raw/sources/link.pdf"})).is_err());
+        assert!(open(json!({"path":"raw/sources/link.pdf","sha256":sha})).is_err());
     }
+    // Same path and length, different contents since the client selected it.
+    fs::remove_file(root.join(path)).unwrap();
+    fs::write(root.join(path), "b").unwrap();
+    let error = open(json!({"path":path,"sha256":sha})).err().unwrap();
+    assert!(!error.contains(path) && !error.contains(sha));
     fs::remove_dir_all(root).unwrap();
 }
 

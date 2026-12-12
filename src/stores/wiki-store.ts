@@ -1,4 +1,5 @@
 import { create } from "zustand"
+import type { InboxFilter, DocumentFile } from "@/lib/source-inbox"
 import type { WikiProject, FileNode } from "@/types/wiki"
 import { DEFAULT_SOURCE_WATCH_CONFIG } from "@/lib/source-watch-config"
 import {
@@ -417,10 +418,12 @@ interface WikiState {
    * preview must return there instead of leaving an empty wiki surface.
    * This is transient navigation state and must not be persisted.
    */
-  /** Temporary navigation target. Never persisted, cleared on project change. */
-  inboxFocus: { path: string; requestId: string } | null
-  focusInbox: (path: string, requestId: string) => void
   previewReturnView: Exclude<WikiState["activeView"], "wiki"> | null
+  /** In-memory only. A preview unmounts the inbox, but a project change clears it. */
+  inboxFocus: (DocumentFile & { requestId: string }) | null
+  focusInbox: (file: DocumentFile, requestId: string) => void
+  inboxFilters: { filter: InboxFilter; query: string }
+  setInboxFilters: (changes: Partial<WikiState["inboxFilters"]>) => void
   previewBackStack: string[]
   previewForwardStack: string[]
   /**
@@ -509,6 +512,7 @@ export const useWikiStore = create<WikiState>((set) => ({
   previewContentNonce: 0,
   externalPreview: null,
   inboxFocus: null,
+  inboxFilters: { filter: "week", query: "" },
   previewReturnView: null,
   previewBackStack: [],
   previewForwardStack: [],
@@ -552,7 +556,7 @@ export const useWikiStore = create<WikiState>((set) => ({
 
   dataVersion: 0,
 
-  setProject: (project) => set({ project, inboxFocus: null }),
+  setProject: (project) => set({ project, inboxFocus: null, inboxFilters: { filter: "week", query: "" } }),
   setFileTree: (fileTree, options) => {
     if (options?.syncPathIndex === false) {
       set({ fileTree })
@@ -642,7 +646,10 @@ export const useWikiStore = create<WikiState>((set) => ({
     }),
   setExternalPreview: (externalPreview) => set({ externalPreview }),
   setPendingScrollImageSrc: (pendingScrollImageSrc) => set({ pendingScrollImageSrc }),
-  focusInbox: (path, requestId) => set({ activeView: "inbox", inboxFocus: { path, requestId }, previewReturnView: null }),
+  focusInbox: ({ path, addedAt }, requestId) => set({
+    activeView: "inbox", inboxFocus: { path, addedAt, requestId }, previewReturnView: null,
+  }),
+  setInboxFilters: (changes) => set((state) => ({ inboxFilters: { ...state.inboxFilters, ...changes } })),
   setActiveView: (activeView) => set({ activeView, inboxFocus: null, previewReturnView: null }),
   searchApiConfig: {
     provider: "none",

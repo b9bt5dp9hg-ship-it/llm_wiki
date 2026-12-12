@@ -422,7 +422,7 @@ function App() {
     await projectTransition.run(() => loadProject(proj))
   }
 
-  async function loadProject(proj: WikiProject, beforeReset?: () => void) {
+  async function loadProject(proj: WikiProject, beforeReset?: () => void, openedSource?: string) {
     // Flush the OUTGOING project's review/lint/chat state to disk and suspend
     // auto-save before reset empties the stores — otherwise the debounced
     // writers would persist empty arrays back over the old project's pending
@@ -536,7 +536,7 @@ function App() {
         useWikiStore.getState().setSourceWatchConfig(config)
         useWikiStore.getState().setSourceWatchAllProjects(allProjects)
         if (config.enabled) {
-          startProjectFileSync(proj, config).catch((err) =>
+          startProjectFileSync(proj, config, openedSource).catch((err) =>
             console.error("Failed to start project file sync:", err)
           )
         } else {
@@ -611,7 +611,8 @@ function App() {
         const validated = await openProject(request.projectPath)
         if (!matches(validated) || previous !== useWikiStore.getState().project) throw new Error("project_changed")
         assertSaved()
-        await projectTransition.run(() => loadProject(validated, assertSaved))
+        const openedSource = request.action === "inbox" ? request.paths[0] : undefined
+        await projectTransition.run(() => loadProject(validated, assertSaved, openedSource))
       }
       const navigation = () => {
         if (projectTransition.isBusy()) throw new Error("project_busy")
@@ -620,7 +621,7 @@ function App() {
       }
       if (request.action === "inbox") {
         await openRequestedInbox(request, isActive, changeProject, () => listInboxFiles(request.projectId),
-          (path) => navigation().focusInbox(path, request.requestId))
+          (file) => navigation().focusInbox(file, request.requestId))
       } else {
         await openRequestedPage(request, isActive, changeProject, readFile,
           (path, content) => navigation().openFileInPreview(path, content))

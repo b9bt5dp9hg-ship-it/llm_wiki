@@ -139,7 +139,7 @@ describe("exact PDF handoff", () => {
     const { openRequestedInbox } = await import("./local-source-api")
     const select = vi.fn()
     const change = vi.fn().mockRejectedValue(new Error("draft"))
-    const list = vi.fn().mockResolvedValue([{ path: source }])
+    const list = vi.fn().mockResolvedValue([{ path: source, addedAt: 123 }])
     for (const paths of [[], [source, source], ["wiki/report.pdf"], ["raw/sources/../file.pdf"],
       ["raw/sources/a\\b.pdf"], ["raw/sources/note.md"]]) {
       await expect(openRequestedInbox({ ...jump, paths }, () => false, change, list, select)).rejects.toThrow()
@@ -147,6 +147,8 @@ describe("exact PDF handoff", () => {
     await expect(openRequestedInbox({ ...jump, retry: true }, () => false, change, list, select)).rejects.toThrow()
     expect(list).not.toHaveBeenCalled()
     await expect(openRequestedInbox(jump, () => false, change, async () => [], select)).rejects.toThrow()
+    await expect(openRequestedInbox(jump, () => false, change,
+      async () => [{ path: source, addedAt: NaN }], select)).rejects.toThrow()
     expect(change).not.toHaveBeenCalled()
     await expect(openRequestedInbox(jump, () => false, change, list, select)).rejects.toThrow("draft")
     expect(select).not.toHaveBeenCalled()
@@ -157,11 +159,11 @@ describe("exact PDF handoff", () => {
     const path = "raw/sources/forms/Prüfung [2].pdf"
     const focus = vi.fn()
     const target = { ...jump, paths: [path] }
-    const list = async () => [{ path: path.normalize("NFD") }, { path: path.replace("forms/", "else/") }]
+    const list = async () => [{ path: path.normalize("NFD"), addedAt: 123 }, { path: path.replace("forms/", "else/"), addedAt: 0 }]
     let active = false
     await expect(openRequestedInbox(target, () => active, vi.fn(), list, focus)).rejects.toThrow()
     expect(focus).not.toHaveBeenCalled()
     await openRequestedInbox(target, () => active, async () => { active = true }, list, focus)
-    expect(focus).toHaveBeenCalledWith(path.normalize("NFD"))
+    expect(focus).toHaveBeenCalledWith({ path: path.normalize("NFD"), addedAt: 123 })
   })
 })

@@ -54,8 +54,44 @@ it("temporarily shows a single older PDF outside a saved folder and returns to t
   const { visibleInbox } = await import("./source-inbox")
   const all = makeInbox(rows, [], false)
   const filtered = filterInbox(all, "A/B", "two", "today", now)
-  expect(visibleInbox(all, filtered, docs[2].path).map(row => row.path)).toEqual([docs[2].path])
-  expect(visibleInbox(all, filtered, "raw/sources/no-longer-here.pdf")).toEqual([])
+  expect(visibleInbox(all, filtered, docs[2]).map(row => row.path)).toEqual([docs[2].path])
+  expect(visibleInbox(all, filtered, file("no-longer-here", 24))).toEqual([])
   expect(visibleInbox(all, filtered, null)).toBe(filtered)
   expect(filtered.map(row => row.path)).toEqual([docs[1].path])
+})
+
+it("keeps the verified PDF visible when header loading fails without claiming an unverified page", async () => {
+  const { visibleInbox } = await import("./source-inbox")
+  const all = makeInbox(rows, [], false)
+  const focus = docs[0]
+  for (const phase of ["loading", "unreadable"] as const) {
+    expect(visibleInbox([], [], focus, phase)).toEqual([
+      expect.objectContaining({ ...focus, title: "one", status: "unverified", pages: [] }),
+    ])
+  }
+  expect(visibleInbox(all, [], focus, "loaded")[0].pages).toEqual(["wiki/sources/one.md"])
+  expect(visibleInbox([], [], focus, "loaded")).toEqual([])
+})
+
+it("retains inbox filters through PDF and page previews, resetting them on a project change", async () => {
+  const { useWikiStore } = await import("@/stores/wiki-store")
+  const state = useWikiStore.getState()
+  state.setProject(project)
+  state.setInboxFilters({ filter: "review", query: "renewal" })
+  state.focusInbox(docs[0], "ticket")
+  try {
+    for (const path of [docs[0].path, "wiki/sources/one.md"]) {
+      state.openPathInPreview(project.path + "/" + path)
+      state.closePreview()
+      expect(useWikiStore.getState()).toMatchObject({
+        activeView: "inbox", inboxFocus: { path: docs[0].path },
+        inboxFilters: { filter: "review", query: "renewal" },
+      })
+    }
+    state.setActiveView("inbox")
+    expect(useWikiStore.getState().inboxFocus).toBeNull()
+    expect(useWikiStore.getState().inboxFilters).toEqual({ filter: "review", query: "renewal" })
+    state.setProject({ id: "another", path: "/other", name: "Other" })
+    expect(useWikiStore.getState().inboxFilters).toEqual({ filter: "week", query: "" })
+  } finally { useWikiStore.setState(state, true) }
 })

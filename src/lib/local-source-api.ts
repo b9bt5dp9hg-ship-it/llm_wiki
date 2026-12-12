@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core"
 import { listen } from "@tauri-apps/api/event"
 import { fileExists } from "@/commands/fs"
 import { confineCachedWrittenPath, loadCache } from "./ingest-cache"
+import type { DocumentFile } from "./source-inbox"
 import type { IngestTask } from "./ingest-queue"
 import { getRelativePath, isAbsolutePath, normalizePath } from "./path-utils"
 import { sourceSummarySlugCandidatesFromIdentity } from "./source-identity"
@@ -116,8 +117,8 @@ export async function openRequestedInbox(
   req: SourceRequest,
   isActive: () => boolean,
   switchProject: () => Promise<void>,
-  list: () => Promise<readonly { path: string }[]>,
-  focus: (path: string) => void,
+  list: () => Promise<readonly DocumentFile[]>,
+  focus: (file: DocumentFile) => void,
 ) {
   const [path] = req.paths
   if (req.action !== "inbox" || req.retry || req.paths.length !== 1 ||
@@ -126,10 +127,11 @@ export async function openRequestedInbox(
     throw new Error("invalid_source")
   }
   const matches = (await list()).filter((row) => row.path.normalize() === path.normalize())
-  if (matches.length !== 1) throw new Error("source_unavailable")
+  if (matches.length !== 1 || !Number.isFinite(matches[0].addedAt) ||
+    !Number.isFinite(new Date(matches[0].addedAt).getTime())) throw new Error("source_unavailable")
   if (!isActive()) await switchProject()
   if (!isActive()) throw new Error("project_changed")
-  focus(matches[0].path)
+  focus(matches[0])
 }
 
 async function resolveSources(req: SourceRequest): Promise<SourceItem[]> {

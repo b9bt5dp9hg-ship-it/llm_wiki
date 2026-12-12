@@ -23,7 +23,7 @@ export const messages = {
     relatedQuery: "Im Projekt suchen", relatedEmpty: "Keine weiteren Seiten gefunden.",
     relatedError: "Die Suche ist derzeit nicht verfügbar.", close: "Schließen",
     status: {
-      ready: "Verknüpft", ambiguous: "Mehrere Seiten", missing: "Seite fehlt",
+      unverified: "Wiki-Status nicht verfügbar", ready: "Verknüpft", ambiguous: "Mehrere Seiten", missing: "Seite fehlt",
       absent: "PDF fehlt", pending: "Vorgemerkt", processing: "In Analyse",
       failed: "Analyse fehlgeschlagen", paused: "Pausiert", cancelled: "Abgebrochen",
     },
@@ -41,7 +41,7 @@ export const messages = {
     relatedQuery: "Search this project", relatedEmpty: "No other pages found.",
     relatedError: "Search is currently unavailable.", close: "Close",
     status: {
-      ready: "Linked", ambiguous: "Multiple pages", missing: "Missing page",
+      unverified: "Wiki status unavailable", ready: "Linked", ambiguous: "Multiple pages", missing: "Missing page",
       absent: "Missing PDF", pending: "Queued", processing: "Processing",
       failed: "Analysis failed", paused: "Paused", cancelled: "Cancelled",
     },

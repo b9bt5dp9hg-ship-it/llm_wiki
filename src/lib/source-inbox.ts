@@ -6,7 +6,7 @@ import { sourcePages, sourceStatus } from "./local-source-api"
 import { getFileStem, getRelativePath } from "./path-utils"
 import type { WikiProject } from "@/types/wiki"
 
-interface DocumentFile { path: string; addedAt: number }
+export interface DocumentFile { path: string; addedAt: number }
 interface SourceHeader { path: string; header: string }
 
 export interface InboxDocument extends DocumentFile {
@@ -15,9 +15,18 @@ export interface InboxDocument extends DocumentFile {
   pages: string[]
   pageTitles: string[]
 }
-export type InboxRow = InboxDocument & ReturnType<typeof sourceStatus>
+export type InboxRow = InboxDocument & { status: ReturnType<typeof sourceStatus>["status"] | "unverified" }
 export type InboxFilter = "today" | "week" | "review" | "all"
 export const inboxKey = (projectId: string) => "source-inbox:folder:" + projectId
+
+function displayFile(doc: DocumentFile) {
+  return {
+    path: doc.path,
+    addedAt: doc.addedAt,
+    title: getFileStem(doc.path).replace(/^[a-f0-9]{64}__?/i, "").replace(/_+/g, " "),
+    folder: doc.path.split("/").slice(2, -1).join("/"),
+  }
+}
 
 export function snapshotInbox(
   project: WikiProject, documents: DocumentFile[], headers: SourceHeader[],
@@ -31,12 +40,8 @@ export function snapshotInbox(
       const title = parseFrontmatter(headersByPath.get(path) ?? "").frontmatter?.title
       return typeof title === "string" && title.trim() ? title.trim() : getFileStem(path)
     })
-    const filename = getFileStem(doc.path).replace(/^[a-f0-9]{64}__?/i, "").replace(/_+/g, " ")
-    return {
-      ...doc, pages, pageTitles,
-      title: pages.length === 1 ? pageTitles[0] : filename,
-      folder: doc.path.split("/").slice(2, -1).join("/"),
-    }
+    const file = displayFile(doc)
+    return { ...file, pages, pageTitles, title: pages.length === 1 ? pageTitles[0] : file.title }
   }).sort((a, b) => b.addedAt - a.addedAt || a.path.localeCompare(b.path))
 }
 
@@ -44,8 +49,17 @@ export function listInboxFiles(projectId: string) {
   return invoke<DocumentFile[]>("list_local_source_documents", { projectId })
 }
 
-export function visibleInbox(rows: InboxRow[], filtered: InboxRow[], focus: string | null) {
-  return focus === null ? filtered : rows.filter((row) => row.path === focus)
+export function visibleInbox(
+  rows: InboxRow[],
+  filtered: InboxRow[],
+  focus: DocumentFile | null,
+  phase: "loading" | "unreadable" | "loaded" = "loaded",
+): InboxRow[] {
+  if (!focus) return filtered
+  if (phase === "loaded") return rows.filter((row) => row.path === focus.path)
+  // The ticket already verified this PDF. Neither a delayed header scan nor a
+  // damaged unrelated page may hide it or make an old link look trustworthy.
+  return [{ ...displayFile(focus), pages: [], pageTitles: [], status: "unverified" }]
 }
 
 // Native reads only. Opening this view never starts a rescan or a model.

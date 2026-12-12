@@ -488,10 +488,12 @@ All four requests use POST under `/api/v1/projects/{id}/` with a JSON body. Path
 | --- | --- | --- |
 | `sources/status` | `{"paths":["raw/sources/forms/example.pdf"]}` | Read up to 100 source states. |
 | `sources/enqueue` | `{"paths":["raw/sources/forms/example.pdf"],"retry":true}` | Ensure work is queued. Retry applies to failed tasks only. A matching project marker is required. |
-| `sources/open` | `{"path":"raw/sources/forms/example.pdf"}` | Focus one existing PDF in the project inbox. |
+| `sources/open` | `{"path":"raw/sources/forms/example.pdf","sha256":"<64 lowercase hex digits>"}` | Verify the selected PDF against its SHA-256 digest and focus it in the inbox. |
 | `pages/open` | `{"path":"wiki/sources/example.md"}` | Open an existing page after an explicit user action. Unsaved work can block navigation. |
 
 Opening a PDF in the inbox temporarily isolates it even when the current folder or date filters exclude it. Return to the list to resume browsing. This action never submits the document for analysis or retries it. Switching projects may resume tasks that were already approved.
+
+External importers that own approval can place an empty file named `.llm-wiki-manual` in their top-level folder under raw/sources before copying documents. Source Watch still tracks changes there but leaves ingestion to explicit requests. This also applies to nested folders and inactive projects. Existing tasks remain intact.
 
 For status and enqueue requests, inspect each item in `items`. Each has a path, status, candidate pages and an optional transient failure flag. A PDF may be absent, missing a page, pending, processing, paused, cancelled, failed, ambiguous or ready. A single verified page and no unresolved ingest are required for ready. A cache entry by itself is insufficient. Work queued for an inactive project starts when the project is opened. Recheck status after any timeout before retrying.
 

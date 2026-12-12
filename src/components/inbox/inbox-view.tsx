@@ -29,8 +29,9 @@ function ProjectInbox({ project }: { project: WikiProject }) {
   const open = useWikiStore((state) => state.openPathInPreview)
   const [language, setLanguage] = useState(inboxLanguage)
   const t = messages[language]
-  const [filter, setFilter] = useState<InboxFilter>("week")
-  const [query, setQuery] = useState("")
+  const { filter, query } = useWikiStore((state) => state.inboxFilters)
+  const setFilters = useWikiStore((state) => state.setInboxFilters)
+  const [loadedTicket, setLoadedTicket] = useState<string>()
   const [folder, setFolder] = useState(() => {
     try { return localStorage.getItem(inboxKey(project.id)) ?? "" } catch { return "" }
   })
@@ -87,6 +88,7 @@ function ProjectInbox({ project }: { project: WikiProject }) {
     void readInbox(project).then((snapshot) => {
       if (stale) return
       setDocuments(snapshot)
+      setLoadedTicket(focus?.requestId)
       setError(false)
     }, () => {
       if (!stale) setError(true)
@@ -103,8 +105,9 @@ function ProjectInbox({ project }: { project: WikiProject }) {
     for (const key of filters) result[key] = filterInbox(rows, folder, query, key, now)
     return result
   }, [rows, folder, query, day])
-  const displayed = visibleInbox(rows, groups[filter], focus?.path ?? null)
-  const selected = focus && displayed.length > 0 && !error ? focus.requestId : null
+  const phase = error ? "unreadable" : loadedTicket === focus?.requestId ? "loaded" : "loading"
+  const displayed = visibleInbox(rows, groups[filter], focus, phase)
+  const selected = focus && displayed.length > 0 ? focus.requestId : null
   useEffect(() => {
     if (!selected) return
     setExpanded(undefined)
@@ -148,7 +151,7 @@ function ProjectInbox({ project }: { project: WikiProject }) {
             <div className="relative min-w-36 flex-1">
               <Search aria-hidden className="absolute top-2 left-2.5 size-4 text-muted-foreground" />
               <Input type="search" className="pl-8" aria-label={t.search} placeholder={t.search}
-                value={query} onChange={(e) => setQuery(e.target.value)} />
+                value={query} onChange={(e) => setFilters({ query: e.target.value })} />
             </div>
             <select className="h-8 max-w-full rounded-lg border bg-background px-2 text-sm sm:max-w-60"
               aria-label={t.folder} value={folder} onChange={(e) => setFolder(e.target.value)}>
@@ -161,7 +164,7 @@ function ProjectInbox({ project }: { project: WikiProject }) {
           <div className="flex flex-wrap items-center gap-1">
             {filters.map((key) => (
               <Button key={key} size="sm" variant={filter === key ? "secondary" : "ghost"}
-                aria-pressed={filter === key} onClick={() => setFilter(key)}>
+                aria-pressed={filter === key} onClick={() => setFilters({ filter: key })}>
                 {t[key]} <span className="text-xs tabular-nums text-muted-foreground">{groups[key].length}</span>
               </Button>
             ))}
@@ -173,7 +176,8 @@ function ProjectInbox({ project }: { project: WikiProject }) {
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-5" aria-busy={busy}>
-        {error ? <p role="alert" className="py-6 text-sm text-destructive">{t.error}</p> : displayed.length ? (
+        {error && <p role="alert" className="py-6 text-sm text-destructive">{t.error}</p>}
+        {error && !focus ? null : displayed.length ? (
           <ul className="divide-y" aria-label={t.files}>
             {displayed.slice(0, limit).map((row) => {
               const ready = row.status === "ready"
@@ -191,7 +195,7 @@ function ProjectInbox({ project }: { project: WikiProject }) {
                     </div>
                     <span className={"inline-flex items-center gap-1.5 text-xs font-medium " +
                       (ready ? "text-emerald-700 dark:text-emerald-300" : running ? "text-muted-foreground" : "text-amber-700 dark:text-amber-300")}>
-                      <Icon className={"size-3.5 " + (row.status === "processing" ? "animate-spin" : "")} /> {t.status[row.status]}
+                      <Icon className={"size-3.5 " + (row.status === "processing" ? "animate-spin" : "")} /> {row.status === "unverified" && !error ? t.waiting : t.status[row.status]}
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-1">
@@ -221,7 +225,7 @@ function ProjectInbox({ project }: { project: WikiProject }) {
             <Inbox className="size-8" />
             <p>{busy ? t.waiting : focus ? t.unavailable : documents.length ? t.empty : t.noFiles}</p>
             {!focus && (folder || query || documents.length) && !busy ? <Button variant="outline" size="sm"
-              onClick={() => { setFilter("all"); setFolder(""); setQuery("") }}>{t.clear}</Button> : null}
+              onClick={() => { setFilters({ filter: "all", query: "" }); setFolder("") }}>{t.clear}</Button> : null}
           </div>
         )}
         {!error && displayed.length > limit && <Button variant="outline" className="my-4"

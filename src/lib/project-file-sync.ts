@@ -1,5 +1,5 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
-import { readFile } from "@/commands/fs"
+import { fileExists, readFile } from "@/commands/fs"
 import {
   invalidateProjectFileSnapshotPaths,
   ignoreFileChangeTask,
@@ -49,6 +49,7 @@ const ALL_PROJECTS_SCAN_INTERVAL_MS = 60_000
 export async function startProjectFileSync(
   project: WikiProject,
   sourceWatchConfig?: SourceWatchConfig,
+  openedSource?: string,
 ): Promise<void> {
   await stopProjectFileSync()
   const seq = ++startSeq
@@ -84,7 +85,7 @@ export async function startProjectFileSync(
     useFileSyncStore.getState().setTasks(result.queue.tasks)
     if (startupChangedTasks.length > 0) {
       const paths = [...new Set(startupChangedTasks.map((task) => task.path))]
-      await processFileChangeBatch(project, paths, startupChangedTasks)
+      await processFileChangeBatch(project, paths, startupChangedTasks, activeSourceWatchConfig, true, openedSource)
     }
   } catch (err) {
     unlistenQueue?.()
@@ -268,6 +269,7 @@ async function processFileChangeBatch(
   tasks: FileChangeTask[],
   sourceWatchConfig: SourceWatchConfig = activeSourceWatchConfig,
   refreshActiveProject = true,
+  openedSource?: string,
 ): Promise<void> {
   for (const task of tasks) {
     handledChangeTaskKeys.add(changeTaskKey(task))
@@ -284,7 +286,11 @@ async function processFileChangeBatch(
   const movedTaskIds = await migrateUnchangedSourceMoves(project, tasks)
   const remainingTasks = tasks.filter((task) => !movedTaskIds.has(task.id))
   await cleanupDeletedFiles(project, remainingTasks)
-  await enqueueRawSourceChanges(project, remainingTasks, sourceWatchConfig, refreshActiveProject)
+  // Opening a document is not a request to submit it for analysis. Keep
+  // the change bookkeeping intact and leave already queued tasks alone.
+  const excluded = openedSource?.normalize()
+  const automatic = excluded ? remainingTasks.filter((t) => normalizePath(t.path).normalize() !== excluded) : remainingTasks
+  await enqueueRawSourceChanges(project, automatic, sourceWatchConfig, refreshActiveProject)
   if (refreshActiveProject) await refreshAfterFileChanges(project, paths)
 }
 
@@ -378,7 +384,24 @@ async function enqueueRawSourceChanges(
     .map((task) => task.path)
     .filter(isIngestableRawSource)
 
-  const paths = candidates.filter((rel) => isPathAllowedBySourceWatch(rel, config))
+  // An external importer owns the handoff for a marked top-level source
+  // folder. Honor it on startup, background rescans and live file changes.
+  const folders = new Map<string, Promise<boolean>>()
+  const paths: string[] = []
+  for (const rel of candidates) {
+    if (!isPathAllowedBySourceWatch(rel, config)) continue
+    const parts = normalizePath(rel).split("/")
+    if (parts.length > 3) {
+      const folder = parts[2]
+      if (!folder || folder === "." || folder === "..") continue
+      if (!folders.has(folder)) {
+        const marker = normalizePath(project.path) + "/raw/sources/" + folder + "/.llm-wiki-manual"
+        folders.set(folder, fileExists(marker).catch(() => true))
+      }
+      if (await folders.get(folder)) continue
+    }
+    paths.push(rel)
+  }
 
   if (paths.length === 0) return
 

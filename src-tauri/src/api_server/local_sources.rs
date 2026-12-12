@@ -3,6 +3,7 @@
 use super::{api_path_parts, err, load_projects, ok, read_project_id, ApiResponse, ProjectEntry};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read};
@@ -167,8 +168,78 @@ struct Page {
     path: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InboxDocument {
+    path: String,
+    sha256: String,
+}
+
+// Verify the selected document immediately before issuing its ticket. Neither
+// the digest nor the PDF contents are sent to the webview or error response.
+fn verify_document(root: &Path, document: &InboxDocument) -> Result<(), &'static str> {
+    if document.sha256.len() != 64
+        || !document
+            .sha256
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(INVALID_PATH);
+    }
+    let path = root
+        .canonicalize()
+        .map_err(|_| INVALID_PATH)?
+        .join(&document.path);
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK);
+    }
+    let mut file = options.open(&path).map_err(|_| INVALID_PATH)?;
+    let before = file.metadata().map_err(|_| INVALID_PATH)?;
+    if !before.is_file() {
+        return Err(INVALID_PATH);
+    }
+    let mut digest = Sha256::new();
+    let bytes = std::io::copy(&mut file, &mut digest).map_err(|_| INVALID_PATH)?;
+    if bytes != before.len()
+        || format!("{:x}", digest.finalize()) != document.sha256
+        || !confined_file(root, &document.path)?
+    {
+        return Err(INVALID_PATH);
+    }
+    let after = path.symlink_metadata().map_err(|_| INVALID_PATH)?;
+    if !after.is_file()
+        || before.len() != after.len()
+        || before.modified().map_err(|_| INVALID_PATH)?
+            != after.modified().map_err(|_| INVALID_PATH)?
+    {
+        return Err(INVALID_PATH);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if before.dev() != after.dev() || before.ino() != after.ino() {
+            return Err(INVALID_PATH);
+        }
+    }
+    Ok(())
+}
+
 fn parse(root: &Path, action: Action, body: &str) -> Result<Batch, &'static str> {
-    let batch = if matches!(action, Action::Open | Action::Inbox) {
+    if action == Action::Inbox {
+        let document: InboxDocument = serde_json::from_str(body).map_err(|_| INVALID_PATH)?;
+        check_path(root, &document.path, action)?;
+        check_spelling(root, &document.path, &mut HashMap::new())?;
+        verify_document(root, &document)?;
+        return Ok(Batch {
+            paths: vec![document.path],
+            retry: false,
+        });
+    }
+    let batch = if action == Action::Open {
         let page: Page = serde_json::from_str(body).map_err(|_| "Expected a page path")?;
         Batch {
             paths: vec![page.path],
