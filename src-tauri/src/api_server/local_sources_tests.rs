@@ -109,13 +109,20 @@ fn headers_contain_frontmatter_only_and_ignore_links() {
 
 #[test]
 fn replies_are_consumed_once_and_abandoned_requests_are_removed() {
-    let (pending, receiver) = Pending::register().unwrap();
+    let (pending, receiver) = Pending::register(json!({"action":"status"})).unwrap();
+    assert!(claim("unrelated").is_err());
     assert!(complete("unrelated", json!({"ok":true})).is_err());
+    assert!(complete(&pending.id, json!({"ok":true})).is_err());
+    let payload = claim(&pending.id).unwrap();
+    assert_eq!(payload["requestId"], pending.id);
+    assert_eq!(payload["action"], "status");
+    assert!(claim(&pending.id).is_err());
     assert!(complete(&pending.id, json!({"ok":true})).is_ok());
     assert!(complete(&pending.id, json!({"ok":true})).is_err());
     assert_eq!(receiver.try_recv().unwrap(), json!({"ok":true}));
-    let (abandoned, _receiver) = Pending::register().unwrap();
+    let (abandoned, _receiver) = Pending::register(json!({})).unwrap();
     let id = abandoned.id.clone();
     drop(abandoned);
+    assert!(claim(&id).is_err());
     assert!(complete(&id, json!({"ok":true})).is_err());
 }

@@ -150,9 +150,14 @@ fn parse(root: &Path, action: Action, body: &str) -> Result<Batch, &'static str>
     Ok(batch)
 }
 
-// The HTTP request thread waits, never the main thread. Removing the random
-// ticket before delivery makes replies single-use, even on duplicate events.
-static PENDING: LazyLock<Mutex<HashMap<String, mpsc::Sender<Value>>>> =
+// An event is only a wake-up signal. The main webview must claim the verified
+// payload once, so a forged or replayed event cannot start work.
+struct Request {
+    payload: Option<Value>,
+    reply: mpsc::Sender<Value>,
+}
+
+static PENDING: LazyLock<Mutex<HashMap<String, Request>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 struct Pending {
@@ -160,14 +165,21 @@ struct Pending {
 }
 
 impl Pending {
-    fn register() -> Result<(Self, mpsc::Receiver<Value>), ()> {
+    fn register(mut payload: Value) -> Result<(Self, mpsc::Receiver<Value>), ()> {
         let mut pending = PENDING.lock().map_err(|_| ())?;
         if pending.len() >= 8 {
             return Err(());
         }
         let id = Uuid::new_v4().to_string();
-        let (sender, receiver) = mpsc::channel();
-        pending.insert(id.clone(), sender);
+        let (reply, receiver) = mpsc::channel();
+        payload["requestId"] = Value::String(id.clone());
+        pending.insert(
+            id.clone(),
+            Request {
+                payload: Some(payload),
+                reply,
+            },
+        );
         Ok((Self { id }, receiver))
     }
 }
@@ -180,10 +192,38 @@ impl Drop for Pending {
     }
 }
 
+fn claim(id: &str) -> Result<Value, &'static str> {
+    let error = "Unknown or expired request";
+    PENDING
+        .lock()
+        .map_err(|_| error)?
+        .get_mut(id)
+        .and_then(|request| request.payload.take())
+        .ok_or(error)
+}
+
 fn complete(id: &str, result: Value) -> Result<(), &'static str> {
     let error = "Unknown or expired request";
-    let sender = PENDING.lock().map_err(|_| error)?.remove(id).ok_or(error)?;
-    sender.send(result).map_err(|_| error)
+    let mut pending = PENDING.lock().map_err(|_| error)?;
+    if pending
+        .get(id)
+        .is_some_and(|request| request.payload.is_some())
+    {
+        return Err(error);
+    }
+    let request = pending.remove(id).ok_or(error)?;
+    request.reply.send(result).map_err(|_| error)
+}
+
+#[tauri::command]
+pub(crate) fn claim_local_source_request(
+    webview: Webview,
+    request_id: String,
+) -> Result<Value, &'static str> {
+    if webview.label() != "main" {
+        return Err("Invalid sender");
+    }
+    claim(&request_id)
 }
 
 #[tauri::command]
@@ -206,19 +246,22 @@ pub(super) fn handle(app: &AppHandle, id: &str, action: Action, body: &str) -> A
         Ok(batch) => batch,
         Err(message) => return err(400, message),
     };
-    let Ok((ticket, receiver)) = Pending::register() else {
-        return err(503, "Too many pending requests");
-    };
     let payload = json!({
         "action": action,
-        "requestId": ticket.id,
         "projectId": p.id,
         "projectPath": p.path,
         "paths": batch.paths,
         "retry": batch.retry,
     });
+    let Ok((ticket, receiver)) = Pending::register(payload) else {
+        return err(503, "Too many pending requests");
+    };
     if app
-        .emit_to("main", "local-source-request", payload)
+        .emit_to(
+            "main",
+            "local-source-request",
+            json!({"requestId":ticket.id}),
+        )
         .is_err()
     {
         return err(503, "Desktop unavailable");
