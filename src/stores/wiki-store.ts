@@ -417,6 +417,9 @@ interface WikiState {
    * preview must return there instead of leaving an empty wiki surface.
    * This is transient navigation state and must not be persisted.
    */
+  /** Temporary navigation target. Never persisted, cleared on project change. */
+  inboxFocus: { path: string; requestId: string } | null
+  focusInbox: (path: string, requestId: string) => void
   previewReturnView: Exclude<WikiState["activeView"], "wiki"> | null
   previewBackStack: string[]
   previewForwardStack: string[]
@@ -505,6 +508,7 @@ export const useWikiStore = create<WikiState>((set) => ({
   previewContentPath: null,
   previewContentNonce: 0,
   externalPreview: null,
+  inboxFocus: null,
   previewReturnView: null,
   previewBackStack: [],
   previewForwardStack: [],
@@ -548,7 +552,7 @@ export const useWikiStore = create<WikiState>((set) => ({
 
   dataVersion: 0,
 
-  setProject: (project) => set({ project }),
+  setProject: (project) => set({ project, inboxFocus: null }),
   setFileTree: (fileTree, options) => {
     if (options?.syncPathIndex === false) {
       set({ fileTree })
@@ -638,7 +642,8 @@ export const useWikiStore = create<WikiState>((set) => ({
     }),
   setExternalPreview: (externalPreview) => set({ externalPreview }),
   setPendingScrollImageSrc: (pendingScrollImageSrc) => set({ pendingScrollImageSrc }),
-  setActiveView: (activeView) => set({ activeView, previewReturnView: null }),
+  focusInbox: (path, requestId) => set({ activeView: "inbox", inboxFocus: { path, requestId }, previewReturnView: null }),
+  setActiveView: (activeView) => set({ activeView, inboxFocus: null, previewReturnView: null }),
   searchApiConfig: {
     provider: "none",
     apiKey: "",

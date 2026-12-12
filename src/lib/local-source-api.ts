@@ -12,7 +12,7 @@ export interface SourceRequest {
   requestId: string
   projectId: string
   projectPath: string
-  action: "open" | "status" | "enqueue"
+  action: "open" | "inbox" | "status" | "enqueue"
   paths: string[]
   retry: boolean
 }
@@ -110,6 +110,28 @@ export async function openRequestedPage(
   preview(fullPath, content)
 }
 
+// This action only selects an existing file in the desktop inbox. It never
+// enters resolveSources, which also handles queue mutations.
+export async function openRequestedInbox(
+  req: SourceRequest,
+  isActive: () => boolean,
+  switchProject: () => Promise<void>,
+  list: () => Promise<readonly { path: string }[]>,
+  focus: (path: string) => void,
+) {
+  const [path] = req.paths
+  if (req.action !== "inbox" || req.retry || req.paths.length !== 1 ||
+    !path.startsWith("raw/sources/") || !/\.pdf$/i.test(path) ||
+    /[\\:\x00-\x1f]/.test(path) || path.split("/").some((part) => !part || part === "." || part === "..")) {
+    throw new Error("invalid_source")
+  }
+  const matches = (await list()).filter((row) => row.path.normalize() === path.normalize())
+  if (matches.length !== 1) throw new Error("source_unavailable")
+  if (!isActive()) await switchProject()
+  if (!isActive()) throw new Error("project_changed")
+  focus(matches[0].path)
+}
+
 async function resolveSources(req: SourceRequest): Promise<SourceItem[]> {
   const { projectId, projectPath, paths } = req
   if (paths.some((path) => !/^raw\/sources\/.+\.pdf$/i.test(path) ||
@@ -152,7 +174,7 @@ export async function listenForLocalSources(open: (req: SourceRequest) => Promis
     if (!write || !writing) {
       if (write) writing = true
       try {
-        if (req.action === "open") {
+        if (req.action === "open" || req.action === "inbox") {
           await open(req)
           result = { ok: true }
         } else {

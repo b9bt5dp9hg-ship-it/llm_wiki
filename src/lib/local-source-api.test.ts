@@ -116,3 +116,52 @@ it("prevents an outgoing flush during project hydration and unlocks after errors
   await gate.run(flush)
   expect(flush).toHaveBeenCalledTimes(1)
 })
+
+describe("exact PDF handoff", () => {
+  const jump = { ...request, action: "inbox" as const }
+  it("uses the claimed inbox ticket without queue operations or reading a PDF", async () => {
+    const { listenForLocalSources } = await import("./local-source-api")
+    const { listen } = await import("@tauri-apps/api/event")
+    const { invoke } = await import("@tauri-apps/api/core")
+    vi.mocked(invoke).mockClear()
+    vi.mocked(invoke).mockResolvedValueOnce(jump)
+    const open = vi.fn()
+    await listenForLocalSources(open)
+    const handle = vi.mocked(listen).mock.calls.slice(-1)[0][1]
+    await handle({ event: "local-source-request", id: 2, payload: { requestId: "test", action: "enqueue" } })
+    expect(open).toHaveBeenCalledWith(jump)
+    expect(vi.mocked(invoke).mock.calls.map(([name]) => name))
+      .toEqual(["claim_local_source_request", "complete_local_source_request"])
+    expect(invoke).toHaveBeenLastCalledWith("complete_local_source_request", { requestId: "test", result: { ok: true } })
+  })
+
+  it("checks paths and metadata before changing projects and respects a failed switch", async () => {
+    const { openRequestedInbox } = await import("./local-source-api")
+    const select = vi.fn()
+    const change = vi.fn().mockRejectedValue(new Error("draft"))
+    const list = vi.fn().mockResolvedValue([{ path: source }])
+    for (const paths of [[], [source, source], ["wiki/report.pdf"], ["raw/sources/../file.pdf"],
+      ["raw/sources/a\\b.pdf"], ["raw/sources/note.md"]]) {
+      await expect(openRequestedInbox({ ...jump, paths }, () => false, change, list, select)).rejects.toThrow()
+    }
+    await expect(openRequestedInbox({ ...jump, retry: true }, () => false, change, list, select)).rejects.toThrow()
+    expect(list).not.toHaveBeenCalled()
+    await expect(openRequestedInbox(jump, () => false, change, async () => [], select)).rejects.toThrow()
+    expect(change).not.toHaveBeenCalled()
+    await expect(openRequestedInbox(jump, () => false, change, list, select)).rejects.toThrow("draft")
+    expect(select).not.toHaveBeenCalled()
+  })
+
+  it("selects only the requested project and exact path, including composed Unicode", async () => {
+    const { openRequestedInbox } = await import("./local-source-api")
+    const path = "raw/sources/forms/Prüfung [2].pdf"
+    const focus = vi.fn()
+    const target = { ...jump, paths: [path] }
+    const list = async () => [{ path: path.normalize("NFD") }, { path: path.replace("forms/", "else/") }]
+    let active = false
+    await expect(openRequestedInbox(target, () => active, vi.fn(), list, focus)).rejects.toThrow()
+    expect(focus).not.toHaveBeenCalled()
+    await openRequestedInbox(target, () => active, async () => { active = true }, list, focus)
+    expect(focus).toHaveBeenCalledWith(path.normalize("NFD"))
+  })
+})

@@ -24,6 +24,7 @@ const UNAVAILABLE: &str = "Project unavailable";
 pub(super) enum Action {
     Status,
     Enqueue,
+    Inbox,
     Open,
 }
 
@@ -34,6 +35,7 @@ pub(super) fn route<'a>(method: &Method, path: &'a str) -> Option<(&'a str, Acti
     match api_path_parts(path)?.as_slice() {
         ["projects", id, "sources", "status"] => Some((*id, Action::Status)),
         ["projects", id, "sources", "enqueue"] => Some((*id, Action::Enqueue)),
+        ["projects", id, "sources", "open"] => Some((*id, Action::Inbox)),
         ["projects", id, "pages", "open"] => Some((*id, Action::Open)),
         _ => None,
     }
@@ -166,7 +168,7 @@ struct Page {
 }
 
 fn parse(root: &Path, action: Action, body: &str) -> Result<Batch, &'static str> {
-    let batch = if action == Action::Open {
+    let batch = if matches!(action, Action::Open | Action::Inbox) {
         let page: Page = serde_json::from_str(body).map_err(|_| "Expected a page path")?;
         Batch {
             paths: vec![page.path],
@@ -313,7 +315,7 @@ pub(super) fn handle(app: &AppHandle, id: &str, action: Action, body: &str) -> A
     if result.get("ok").and_then(Value::as_bool) != Some(true) {
         return err(409, "Desktop could not complete the request");
     }
-    if action == Action::Open {
+    if matches!(action, Action::Open | Action::Inbox) {
         let Some(window) = app.get_webview_window("main") else {
             return err(503, "Window unavailable");
         };

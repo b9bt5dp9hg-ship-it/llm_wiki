@@ -7,7 +7,8 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { useChatStore } from "@/stores/chat-store"
 import { BASE_FONT_SIZE_PX, useZoomStore } from "@/stores/zoom-store"
 import { openProject, readFile } from "@/commands/fs"
-import { createProjectTransition, listenForLocalSources, openRequestedPage } from "@/lib/local-source-api"
+import { createProjectTransition, listenForLocalSources, openRequestedInbox, openRequestedPage } from "@/lib/local-source-api"
+import { listInboxFiles } from "@/lib/source-inbox"
 import { normalizePath } from "@/lib/path-utils"
 import { previewHasUnsavedEdits } from "@/lib/preview-file-session"
 import { getLastProject, getRecentProjects, saveLastProject, loadLlmConfig, loadLanguage, loadSearchApiConfig, loadEmbeddingConfig, loadMineruConfig, loadMultimodalConfig, loadOutputLanguage, loadProviderConfigs, loadCustomLlmPresets, loadActivePresetId, loadTaskModelRouting, loadProjectLlmOverride, loadProxyConfig, loadScheduledImportConfig, saveScheduledImportConfig, loadSourceWatchAllProjects, loadSourceWatchConfig, loadApiConfig, loadGeneralConfig, loadZoomLevel } from "@/lib/project-store"
@@ -604,22 +605,26 @@ function App() {
       assertSaved()
       const matches = (project: WikiProject | null) =>
         project?.id === request.projectId && normalizePath(project.path) === normalizePath(request.projectPath)
-      await openRequestedPage(request,
-        () => matches(useWikiStore.getState().project),
-        async () => {
-          const previous = useWikiStore.getState().project
-          const validated = await openProject(request.projectPath)
-          if (!matches(validated) || previous !== useWikiStore.getState().project) throw new Error("project_changed")
-          assertSaved()
-          await projectTransition.run(() => loadProject(validated, assertSaved))
-        },
-        readFile,
-        (path, content) => {
-          if (projectTransition.isBusy()) throw new Error("project_busy")
-          assertSaved()
-          useWikiStore.getState().openFileInPreview(path, content)
-        },
-      )
+      const previous = useWikiStore.getState().project
+      const isActive = () => matches(useWikiStore.getState().project)
+      const changeProject = async () => {
+        const validated = await openProject(request.projectPath)
+        if (!matches(validated) || previous !== useWikiStore.getState().project) throw new Error("project_changed")
+        assertSaved()
+        await projectTransition.run(() => loadProject(validated, assertSaved))
+      }
+      const navigation = () => {
+        if (projectTransition.isBusy()) throw new Error("project_busy")
+        assertSaved()
+        return useWikiStore.getState()
+      }
+      if (request.action === "inbox") {
+        await openRequestedInbox(request, isActive, changeProject, () => listInboxFiles(request.projectId),
+          (path) => navigation().focusInbox(path, request.requestId))
+      } else {
+        await openRequestedPage(request, isActive, changeProject, readFile,
+          (path, content) => navigation().openFileInPreview(path, content))
+      }
     }).catch(() => undefined)
     return () => { void unlisten.then((stop) => stop?.()) }
   }, [loading])

@@ -55,6 +55,7 @@ export const API_ENDPOINTS: Array<{ method: "GET" | "POST" | "PATCH"; path: stri
   { method: "POST", path: "/api/v1/projects/{id}/sources/rescan", noteKey: "endpointRescanNote" },
   { method: "POST", path: "/api/v1/projects/{id}/sources/status", noteKey: "endpointSourceStatusNote" },
   { method: "POST", path: "/api/v1/projects/{id}/sources/enqueue", noteKey: "endpointSourceEnqueueNote" },
+  { method: "POST", path: "/api/v1/projects/{id}/sources/open", noteKey: "endpointSourceOpenNote" },
   { method: "POST", path: "/api/v1/projects/{id}/pages/open", noteKey: "endpointOpenPageNote" },
   { method: "POST", path: "/api/v1/projects/{id}/pages/embed", noteKey: "endpointEmbedPageNote" },
   { method: "POST", path: "/api/v1/projects/{id}/chat", noteKey: "endpointChatNote" },

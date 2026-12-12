@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useState } from "react"
-import { ArrowUpRight, BookOpen, CheckCircle2, CircleAlert, FileText, Inbox, LoaderCircle, PauseCircle, RefreshCw, Search, X } from "lucide-react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { ArrowLeft, ArrowUpRight, BookOpen, CheckCircle2, CircleAlert, FileText, Inbox, LoaderCircle, PauseCircle, RefreshCw, Search, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { getQueue, getQueueSummary, subscribeIngestQueue } from "@/lib/ingest-queue"
 import { getFileName, getRelativePath, normalizePath } from "@/lib/path-utils"
 import { searchWiki, type SearchResult } from "@/lib/search"
 import {
-  filterInbox, inboxFolders, inboxKey, makeInbox, projectTasks, readInbox,
+  filterInbox, inboxFolders, inboxKey, makeInbox, projectTasks, readInbox, visibleInbox,
   type InboxDocument, type InboxFilter, type InboxRow,
 } from "@/lib/source-inbox"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -22,6 +22,9 @@ const filters: InboxFilter[] = ["today", "week", "review", "all"]
 const increment = 40
 
 function ProjectInbox({ project }: { project: WikiProject }) {
+  const focus = useWikiStore((state) => state.inboxFocus)
+  const setView = useWikiStore((state) => state.setActiveView)
+  const focusedRow = useRef<HTMLLIElement>(null)
   const dataVersion = useWikiStore((state) => state.dataVersion)
   const open = useWikiStore((state) => state.openPathInPreview)
   const [language, setLanguage] = useState(inboxLanguage)
@@ -89,7 +92,7 @@ function ProjectInbox({ project }: { project: WikiProject }) {
       if (!stale) setError(true)
     }).finally(() => { if (!stale) setBusy(false) })
     return () => { stale = true }
-  }, [project, version, dataVersion])
+  }, [project, version, dataVersion, focus?.requestId])
 
   useEffect(() => { setLimit(increment) }, [filter, folder, query])
   const folders = useMemo(() => inboxFolders(documents), [documents])
@@ -100,7 +103,14 @@ function ProjectInbox({ project }: { project: WikiProject }) {
     for (const key of filters) result[key] = filterInbox(rows, folder, query, key, now)
     return result
   }, [rows, folder, query, day])
-  const displayed = groups[filter]
+  const displayed = visibleInbox(rows, groups[filter], focus?.path ?? null)
+  const selected = focus && displayed.length > 0 && !error ? focus.requestId : null
+  useEffect(() => {
+    if (!selected) return
+    setExpanded(undefined)
+    focusedRow.current?.focus()
+    focusedRow.current?.scrollIntoView({ block: "nearest" })
+  }, [selected])
   const dateFormat = new Intl.DateTimeFormat(language, { day: "numeric", month: "short", year: "numeric" })
   const openPath = (path: string) => {
     if (useWikiStore.getState().project?.id === project.id) open(normalizePath(project.path) + "/" + path)
@@ -126,28 +136,37 @@ function ProjectInbox({ project }: { project: WikiProject }) {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-36 flex-1">
-            <Search aria-hidden className="absolute top-2 left-2.5 size-4 text-muted-foreground" />
-            <Input type="search" className="pl-8" aria-label={t.search} placeholder={t.search}
-              value={query} onChange={(e) => setQuery(e.target.value)} />
-          </div>
-          <select className="h-8 max-w-full rounded-lg border bg-background px-2 text-sm sm:max-w-60"
-            aria-label={t.folder} value={folder} onChange={(e) => setFolder(e.target.value)}>
-            <option value="">{t.folder}</option>
-            {folder && !folders.includes(folder) && <option>{folder}</option>}
-            {folders.map((name) => <option key={name}>{name}</option>)}
-          </select>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1">
-          {filters.map((key) => (
-            <Button key={key} size="sm" variant={filter === key ? "secondary" : "ghost"}
-              aria-pressed={filter === key} onClick={() => setFilter(key)}>
-              {t[key]} <span className="text-xs tabular-nums text-muted-foreground">{groups[key].length}</span>
+        {focus ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-muted px-3 py-2">
+            <span className="text-sm font-medium">{t.focused}</span>
+            <Button size="sm" variant="outline" onClick={() => setView("inbox")}>
+              <ArrowLeft /> {t.back}
             </Button>
-          ))}
-        </div>
+          </div>
+        ) : <>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-36 flex-1">
+              <Search aria-hidden className="absolute top-2 left-2.5 size-4 text-muted-foreground" />
+              <Input type="search" className="pl-8" aria-label={t.search} placeholder={t.search}
+                value={query} onChange={(e) => setQuery(e.target.value)} />
+            </div>
+            <select className="h-8 max-w-full rounded-lg border bg-background px-2 text-sm sm:max-w-60"
+              aria-label={t.folder} value={folder} onChange={(e) => setFolder(e.target.value)}>
+              <option value="">{t.folder}</option>
+              {folder && !folders.includes(folder) && <option>{folder}</option>}
+              {folders.map((name) => <option key={name}>{name}</option>)}
+            </select>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            {filters.map((key) => (
+              <Button key={key} size="sm" variant={filter === key ? "secondary" : "ghost"}
+                aria-pressed={filter === key} onClick={() => setFilter(key)}>
+                {t[key]} <span className="text-xs tabular-nums text-muted-foreground">{groups[key].length}</span>
+              </Button>
+            ))}
+          </div>
+        </>}
         {paused && <p role="status" className="flex items-center gap-2 text-xs text-amber-700 dark:text-amber-300">
           <PauseCircle className="size-4" /> {summary.blockedOnLlmConfig ? t.noModel : t.paused}
         </p>}
@@ -161,7 +180,8 @@ function ProjectInbox({ project }: { project: WikiProject }) {
               const running = ["pending", "processing", "paused"].includes(row.status)
               const Icon = ready ? CheckCircle2 : running ? (row.status === "paused" ? PauseCircle : LoaderCircle) : CircleAlert
               return (
-                <li key={row.path} className="space-y-2 py-4">
+                <li key={row.path} ref={focus ? focusedRow : undefined} tabIndex={focus ? -1 : undefined}
+                  className={focus ? "my-4 space-y-3 rounded-lg border-l-4 border-primary bg-muted/40 p-4 outline-none" : "space-y-2 py-4"}>
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 flex-1 basis-44">
                       <h2 className="text-sm font-medium wrap-anywhere" title={getFileName(row.path)}>{row.title}</h2>
@@ -199,8 +219,8 @@ function ProjectInbox({ project }: { project: WikiProject }) {
         ) : (
           <div className="flex flex-col items-center gap-3 py-12 text-center text-sm text-muted-foreground">
             <Inbox className="size-8" />
-            <p>{busy ? t.waiting : documents.length ? t.empty : t.noFiles}</p>
-            {(folder || query || documents.length) && !busy ? <Button variant="outline" size="sm"
+            <p>{busy ? t.waiting : focus ? t.unavailable : documents.length ? t.empty : t.noFiles}</p>
+            {!focus && (folder || query || documents.length) && !busy ? <Button variant="outline" size="sm"
               onClick={() => { setFilter("all"); setFolder(""); setQuery("") }}>{t.clear}</Button> : null}
           </div>
         )}

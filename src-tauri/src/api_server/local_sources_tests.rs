@@ -42,6 +42,7 @@ fn only_post_to_explicit_routes_uses_the_local_bridge() {
     for (endpoint, action) in [
         ("sources/status", Action::Status),
         ("sources/enqueue", Action::Enqueue),
+        ("sources/open", Action::Inbox),
         ("pages/open", Action::Open),
     ] {
         let path = format!("/api/v1/projects/id/{endpoint}");
@@ -52,6 +53,39 @@ fn only_post_to_explicit_routes_uses_the_local_bridge() {
         route(&Method::Post, "/api/v1/projects/id/sources/rescan"),
         None
     );
+}
+
+#[test]
+fn inbox_opens_one_existing_pdf_without_retry_or_aliases() {
+    let root = super::super::tests::test_project_dir();
+    let folder = root.join("raw/sources");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("Report.pdf"), "a").unwrap();
+    fs::write(folder.join("notes.md"), "b").unwrap();
+    fs::write(root.join("wiki/page.md"), "c").unwrap();
+    let open = |body: Value| parse(&root, Action::Inbox, &body.to_string());
+    let path = "raw/sources/Report.pdf";
+    let request = open(json!({"path":path})).unwrap();
+    assert_eq!(json!(Action::Inbox), "inbox");
+    assert_eq!(request.paths, vec![path]);
+    assert!(!request.retry);
+    assert!(open(json!({"paths":[path]})).is_err());
+    assert!(open(json!({"path":path,"retry":true})).is_err());
+    for rejected in [
+        "wiki/page.md",
+        "raw/sources/notes.md",
+        "raw/sources/missing.pdf",
+        "raw/sources/report.pdf",
+        "raw/sources/../sources/Report.pdf",
+    ] {
+        assert!(open(json!({"path":rejected})).is_err());
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(folder.join("Report.pdf"), folder.join("link.pdf")).unwrap();
+        assert!(open(json!({"path":"raw/sources/link.pdf"})).is_err());
+    }
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

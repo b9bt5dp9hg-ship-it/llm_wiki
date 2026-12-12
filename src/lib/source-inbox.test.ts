@@ -49,3 +49,13 @@ describe("project document inbox", () => {
     expect(snapshot[0].path).toBe(pdf.path)
   })
 })
+
+it("temporarily shows a single older PDF outside a saved folder and returns to the unchanged filters", async () => {
+  const { visibleInbox } = await import("./source-inbox")
+  const all = makeInbox(rows, [], false)
+  const filtered = filterInbox(all, "A/B", "two", "today", now)
+  expect(visibleInbox(all, filtered, docs[2].path).map(row => row.path)).toEqual([docs[2].path])
+  expect(visibleInbox(all, filtered, "raw/sources/no-longer-here.pdf")).toEqual([])
+  expect(visibleInbox(all, filtered, null)).toBe(filtered)
+  expect(filtered.map(row => row.path)).toEqual([docs[1].path])
+})
