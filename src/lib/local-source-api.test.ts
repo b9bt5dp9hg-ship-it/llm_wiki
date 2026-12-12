@@ -1,0 +1,86 @@
+import { describe, expect, it, vi } from "vitest"
+import { sourceSummarySlugFromIdentity } from "./source-identity"
+import { sourcePages, sourceStatus, openRequestedPage, type SourceRequest } from "./local-source-api"
+import type { IngestTask } from "./ingest-queue"
+
+const request: SourceRequest = {
+  requestId: "test", projectPath: "/workspace", projectId: "p", action: "status",
+  paths: ["raw/sources/a/report.pdf"], retry: false,
+}
+const [source] = request.paths
+const page = "wiki/sources/renamed.md"
+const canonical = "wiki/sources/" + sourceSummarySlugFromIdentity("a/report.pdf") + ".md"
+const header = '---\nsources: ["a/report.pdf"]\n---'
+
+describe("source page evidence", () => {
+  it("does not trust stale cached paths, a shared basename, body text or a matching slug alone", () => {
+    const pages = sourcePages(request, [
+      { path: canonical, header: "---\nsources: [b/report.pdf]\n---\na/report.pdf" },
+      { path: page, header: "---\nsources: [report.pdf]\n---" },
+      { path: "wiki/sources/../outside.md", header },
+    ], { "a/report.pdf": { filesWritten: [canonical, page] } })
+    expect(pages.get(source)).toEqual([])
+  })
+
+  it("finds renamed summaries even without a cache, preserving multiple matches for review", () => {
+    const pages = sourcePages(request, [
+      { path: page, header: "---\nsources:\n  - raw/sources/a/report.pdf\n---" },
+      { path: canonical, header },
+    ], {})
+    expect(pages.get(source)).toEqual([canonical, page])
+    expect(sourceStatus(source, pages.get(source)!, [], false).status).toBe("ambiguous")
+  })
+
+  it("distinguishes usage pauses, cancellations, transient failures and unprocessed sources", () => {
+    const task = { sourcePath: source, status: "pending" } as IngestTask
+    expect(sourceStatus(source, [], [task], true).status).toBe("paused")
+    expect(sourceStatus(source, [], [{ ...task, status: "cancelled" }], false).status).toBe("cancelled")
+    expect(sourceStatus(source, [], [{ ...task, status: "failed", error: "network unavailable" }], false))
+      .toMatchObject({ status: "failed", transient: true })
+    expect(sourceStatus(source, [], [], false).status).toBe("missing")
+    expect(sourceStatus(source, [page], [], false).status).toBe("ready")
+  })
+})
+
+describe("explicit page opening", () => {
+  const open = { ...request, action: "open" as const, paths: [page] }
+  it("opens a verified page in the right project after switching", async () => {
+    const preview = vi.fn()
+    let active = "old"
+    await openRequestedPage(open, () => active === "p", async () => { active = "p" },
+      async () => "content", preview)
+    expect(preview).toHaveBeenCalledWith("/workspace/" + page, "content")
+  })
+  it("does not replace the current page if switching fails or a project changes during the read", async () => {
+    const preview = vi.fn()
+    await expect(openRequestedPage(open, () => false, async () => { throw Error("flush failed") },
+      async () => "", preview)).rejects.toThrow("flush failed")
+    let active = true
+    await expect(openRequestedPage(open, () => active, vi.fn(), async () => {
+      active = false
+      return ""
+    }, preview)).rejects.toThrow()
+    expect(preview).not.toHaveBeenCalled()
+  })
+})
+
+it("ignores forged events and opens only the request claimed from the desktop", async () => {
+  const { listenForLocalSources } = await import("./local-source-api")
+  const { listen } = await import("@tauri-apps/api/event")
+  const { invoke } = await import("@tauri-apps/api/core")
+  const open = vi.fn()
+  await listenForLocalSources(open)
+  const handle = vi.mocked(listen).mock.calls[0][1]
+  const event = { event: "local-source-request", id: 1, payload: { ...request, action: "open", requestId: "x" } }
+  vi.mocked(invoke).mockRejectedValueOnce("expired")
+  await handle(event)
+  expect(open).not.toHaveBeenCalled()
+  const verified = { ...request, action: "open", paths: [page] }
+  vi.mocked(invoke).mockResolvedValueOnce(verified)
+  await handle(event)
+  expect(open).toHaveBeenCalledWith(verified)
+  expect(invoke).toHaveBeenLastCalledWith("complete_local_source_request", { requestId: "x", result: { ok: true } })
+})
+
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(() => {}) }))
+vi.mock("@tauri-apps/api/core", async (original) => ({ ...await original<typeof import("@tauri-apps/api/core")>(), invoke: vi.fn().mockResolvedValue(undefined) }))

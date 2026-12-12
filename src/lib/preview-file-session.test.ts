@@ -230,3 +230,17 @@ describe("createPreviewFileSession", () => {
     expect(writeFile).toHaveBeenCalledWith("/wiki/a.md", "V0")
   })
 })
+
+it("blocks external navigation while a draft is scheduled or saving", async () => {
+  const saved = createDeferred<void>()
+  const session = createPreviewFileSession(vi.fn(), () => saved.promise, async () => true)
+  session.activate("/wiki/a.md")
+  session.scheduleWrite("/wiki/a.md", "draft", 1000)
+  expect(session.hasUnsavedEdits()).toBe(true)
+  session.discardPendingWrites()
+  const pending = session.write("/wiki/a.md", "draft")
+  expect(session.hasUnsavedEdits()).toBe(true)
+  saved.resolve()
+  await pending
+  expect(session.hasUnsavedEdits()).toBe(false)
+})

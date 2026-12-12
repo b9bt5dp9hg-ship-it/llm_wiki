@@ -9,6 +9,7 @@ vi.mock("./ingest", () => ({
 // Mock fs so we don't hit the real filesystem.
 vi.mock("@/commands/fs", () => ({
   readFile: vi.fn(),
+  fileExists: vi.fn().mockResolvedValue(true),
   writeFile: vi.fn(),
   listDirectory: vi.fn(),
   deleteFile: vi.fn(),
@@ -59,6 +60,7 @@ import {
   enqueueIngest,
   enqueueBatch,
   enqueueInactiveProjectBatch,
+  localSourceQueue,
   discardInactiveProjectTasksForSources,
   retryTask,
   retryTasks,
@@ -1824,5 +1826,40 @@ describe("cleanupWrittenFiles — page cascade", () => {
       "C:/proj",
       "C:/proj/wiki\\concepts\\rope.md",
     )
+  })
+})
+
+describe("explicit source handoff", () => {
+  const sourcePath = "raw/sources/forms/a.pdf"
+  const batch = [{ sourcePath, folderContext: "forms" }]
+  it("does not schedule a rerun while a task is processing or restart a cancelled task", async () => {
+    mockAutoIngest.mockReturnValue(new Promise(() => {}))
+    const id = await enqueueIngest(TEST_ID, sourcePath)
+    await waitFor(() => getQueue().some((task) => task.status === "processing"))
+    await localSourceQueue(TEST_ID, TEST_PATH, batch, true)
+    expect(getQueue()).toHaveLength(1)
+    await cancelTask(id)
+    const result = await localSourceQueue(TEST_ID, TEST_PATH, batch, true)
+    expect(result.tasks.map((t) => t.status)).toEqual(["cancelled"])
+  })
+
+  it("retries only explicit failures and never resumes a paused project", async () => {
+    pauseProcessing()
+    await localSourceQueue(TEST_ID, TEST_PATH, batch, true)
+    expect(getQueue()).toHaveLength(0)
+    expect(isQueuePaused()).toBe(true)
+    const entry = { id: "original", projectId: TEST_ID_B, status: "failed", sourcePath }
+    mockReadFile.mockResolvedValue(JSON.stringify([entry]))
+    await localSourceQueue(TEST_ID_B, TEST_PATH_B, batch, false)
+    expect(mockWriteFile).not.toHaveBeenCalled()
+    const result = await localSourceQueue(TEST_ID_B, TEST_PATH_B, batch, true)
+    expect(result.tasks).toMatchObject([{ id: entry.id, status: "pending" }])
+    expect(mockWriteFile).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not overwrite damaged inactive queues", async () => {
+    mockReadFile.mockResolvedValue("{")
+    await expect(localSourceQueue(TEST_ID_B, TEST_PATH_B, batch, false)).rejects.toThrow()
+    expect(mockWriteFile).not.toHaveBeenCalled()
   })
 })
