@@ -8,6 +8,7 @@ import { ReviewView } from "@/components/review/review-view"
 import { LintView } from "@/components/lint/lint-view"
 import { SearchView } from "@/components/search/search-view"
 import { GraphView } from "@/components/graph/graph-view"
+import { InboxView } from "@/components/inbox/inbox-view"
 import { PreviewPanel } from "./preview-panel"
 
 export function ContentArea() {
@@ -53,6 +54,8 @@ function ActiveContent({
       return <SettingsView />
     case "skills":
       return <SkillsView />
+    case "inbox":
+      return <InboxView />
     case "sources":
       return null
     case "review":

@@ -34,7 +34,7 @@ function identity(reference: string, root: string): string {
 
 // Resolve a whole batch in one pass. A cache entry or slug helps rank
 // suggestions, but only an exact source reference on a real page is proof.
-export function sourcePages(req: SourceRequest, headers: Header[], cache: Record<string, CacheEntry>) {
+export function sourcePages(req: Pick<SourceRequest, "projectPath" | "paths">, headers: Header[], cache: Record<string, CacheEntry>) {
   const index = new Map<string, Set<string>>()
   for (const { path, header } of headers) {
     if (!path.startsWith("wiki/sources/") || confineCachedWrittenPath(req.projectPath, path) !== path) continue

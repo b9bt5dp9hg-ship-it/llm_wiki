@@ -1,12 +1,13 @@
 import { useState, useEffect } from "react"
 import {
-  FileText, FolderOpen, Search, Network, ClipboardCheck, Settings, ArrowLeftRight, ClipboardList, Globe, MessageSquare, Sparkles,
+  FileText, FolderOpen, Inbox, Search, Network, ClipboardCheck, Settings, ArrowLeftRight, ClipboardList, Globe, MessageSquare, Sparkles,
 } from "lucide-react"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useReviewStore } from "@/stores/review-store"
 import { useResearchStore } from "@/stores/research-store"
 import { useUpdateStore, hasAvailableUpdate } from "@/stores/update-store"
+import { inboxLanguage, messages } from "@/components/inbox/inbox-labels"
 import { useTranslation } from "react-i18next"
 import logoImg from "@/assets/logo.jpg"
 import type { WikiState } from "@/stores/wiki-store"
@@ -21,6 +22,7 @@ type NavView = WikiState["activeView"]
 const NAV_ITEMS: { view: NavView; icon: typeof FileText; labelKey: string }[] = [
   { view: "chat", icon: MessageSquare, labelKey: "nav.chat" },
   { view: "wiki", icon: FileText, labelKey: "nav.wiki" },
+  { view: "inbox", icon: Inbox, labelKey: "nav.inbox" },
   { view: "sources", icon: FolderOpen, labelKey: "nav.sources" },
   { view: "search", icon: Search, labelKey: "nav.search" },
   { view: "graph", icon: Network, labelKey: "nav.graph" },
@@ -86,9 +88,10 @@ export function IconSidebar({ onSwitchProject }: IconSidebarProps) {
           />
         </div>
         {/* Top: main nav items + Deep Research */}
-        <div className="flex flex-1 flex-col items-center gap-1">
+        <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto [&>button]:shrink-0">
           {NAV_ITEMS.map(({ view, icon: Icon, labelKey }) => {
-            const label = view === "review" ? withPendingCount(t(labelKey), pendingCount) : t(labelKey)
+            const label = view === "inbox" ? messages[inboxLanguage()].title
+              : view === "review" ? withPendingCount(t(labelKey), pendingCount) : t(labelKey)
             return (
             <Tooltip key={view}>
               <TooltipTrigger
