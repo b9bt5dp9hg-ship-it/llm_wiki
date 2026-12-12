@@ -711,6 +711,7 @@ pub fn run() {
             api_server::local_sources::claim_local_source_request,
             api_server::local_sources::complete_local_source_request,
             api_server::local_sources::list_local_source_headers,
+            api_server::local_sources::list_local_source_documents,
             agent_start_turn,
             agent_start_turn_stream,
             agent_cancel_turn,

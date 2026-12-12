@@ -2,6 +2,42 @@ use super::*;
 use std::fs;
 
 #[test]
+fn enqueue_requires_a_matching_project_marker() {
+    let root = super::super::tests::test_project_dir();
+    assert!(check_project(&root, "p", Action::Status).is_ok());
+    assert!(check_project(&root, "p", Action::Enqueue).is_err());
+    fs::create_dir_all(root.join(".llm-wiki")).unwrap();
+    fs::write(root.join(".llm-wiki/project.json"), r#"{"id":"p"}"#).unwrap();
+    assert!(check_project(&root, "p", Action::Enqueue).is_ok());
+    assert!(check_project(&root, "other", Action::Enqueue).is_err());
+    assert!(check_project(&root, "other", Action::Open).is_err());
+    fs::remove_dir_all(&root).unwrap();
+    assert!(check_project(&root, "p", Action::Status).is_err());
+}
+
+#[test]
+fn document_listing_keeps_only_regular_pdfs_with_local_timestamps() {
+    let root = super::super::tests::test_project_dir();
+    assert!(documents(&root).unwrap().is_empty());
+    let dir = root.join("raw/sources/inbox");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("a.PDF"), "synthetic").unwrap();
+    fs::write(dir.join("notes.txt"), "ignore").unwrap();
+    fs::write(root.join("wiki/unrelated.pdf"), "ignore").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(dir.join("a.PDF"), dir.join("b.pdf")).unwrap();
+        symlink(root.join("wiki"), dir.join("linked")).unwrap();
+    }
+    let rows = documents(&root).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].path, "raw/sources/inbox/a.PDF");
+    assert!(rows[0].added_at > 0);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn only_post_to_explicit_routes_uses_the_local_bridge() {
     for (endpoint, action) in [
         ("sources/status", Action::Status),
@@ -125,4 +161,22 @@ fn replies_are_consumed_once_and_abandoned_requests_are_removed() {
     drop(abandoned);
     assert!(claim(&id).is_err());
     assert!(complete(&id, json!({"ok":true})).is_err());
+}
+
+#[test]
+fn keyword_only_queries_never_invoke_an_embedding_provider() {
+    let req: super::super::SearchRequest = serde_json::from_value(json!({
+        "query":"private", "keywordOnly":true, "queryEmbedding":[0.2]
+    }))
+    .unwrap();
+    assert_eq!(
+        req.embedding(|| panic!("must not load configuration"))
+            .unwrap(),
+        None
+    );
+    let req: super::super::SearchRequest = serde_json::from_value(json!({
+        "query":"public", "queryEmbedding":[0.2]
+    }))
+    .unwrap();
+    assert_eq!(req.embedding(|| None).unwrap(), Some(vec![0.2]));
 }

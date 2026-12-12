@@ -44,7 +44,7 @@ pub(super) fn allowed(peer: Option<&SocketAddr>, authenticated: bool) -> bool {
 
 // Do not use the current project or accept absolute path aliases. Registering
 // a second folder with the same ID must not redirect a queued job.
-fn project(app: &AppHandle, id: &str) -> Result<ProjectEntry, &'static str> {
+fn project(app: &AppHandle, id: &str, action: Action) -> Result<ProjectEntry, &'static str> {
     if id.is_empty()
         || id.eq_ignore_ascii_case("current")
         || !id
@@ -55,22 +55,28 @@ fn project(app: &AppHandle, id: &str) -> Result<ProjectEntry, &'static str> {
     }
     let mut projects = load_projects(app).into_iter().filter(|p| p.id == id);
     let p = projects.next().ok_or(UNAVAILABLE)?;
-    let root = Path::new(&p.path);
-    if projects.next().is_some()
-        || !root.is_absolute()
-        || !root.symlink_metadata().is_ok_and(|meta| meta.is_dir())
-    {
+    if projects.next().is_some() {
         return Err(UNAVAILABLE);
     }
-    if confined_file(root, ".llm-wiki/project.json")?
-        && read_project_id(&p.path).as_deref() != Some(id)
-    {
+    check_project(Path::new(&p.path), id, action)?;
+    Ok(p)
+}
+
+fn check_project(root: &Path, id: &str, action: Action) -> Result<(), &'static str> {
+    if !root.is_absolute() || !root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return Err(UNAVAILABLE);
+    }
+    if confined_file(root, ".llm-wiki/project.json")? {
+        if read_project_id(root.to_str().ok_or(UNAVAILABLE)?).as_deref() != Some(id) {
+            return Err(UNAVAILABLE);
+        }
+    } else if action == Action::Enqueue {
         return Err(UNAVAILABLE);
     }
     for file in [".llm-wiki/ingest-queue.json", ".llm-wiki/ingest-cache.json"] {
         confined_file(root, file)?;
     }
-    Ok(p)
+    Ok(())
 }
 
 // Each component must be a real directory or a regular file. Missing entries
@@ -239,7 +245,7 @@ pub(crate) fn complete_local_source_request(
 }
 
 pub(super) fn handle(app: &AppHandle, id: &str, action: Action, body: &str) -> ApiResponse {
-    let Ok(p) = project(app, id) else {
+    let Ok(p) = project(app, id, action) else {
         return err(404, UNAVAILABLE);
     };
     let batch = match parse(Path::new(&p.path), action, body) {
@@ -297,21 +303,29 @@ pub(crate) struct SourceHeader {
 // Fetch in one command, without sending document bodies to the renderer or
 // walking linked directories. An incomplete read must never look like proof
 // that the source has not yet been ingested.
-fn headers(root: &Path) -> Result<Vec<SourceHeader>, &'static str> {
+fn source_files(
+    root: &Path,
+    parent: &str,
+    extension: &str,
+    mut visit: impl FnMut(&Path, String) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
     let mut folder = root.to_path_buf();
-    for part in ["wiki", "sources"] {
+    for part in [parent, "sources"] {
         folder.push(part);
         match folder.symlink_metadata() {
             Ok(meta) if meta.is_dir() => (),
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
             _ => return Err(INVALID_PATH),
         }
     }
-    let mut rows = Vec::new();
-    let mut remaining = 32 * 1024 * 1024_usize;
     for entry in WalkDir::new(&folder).follow_root_links(false) {
         let entry = entry.map_err(|_| INVALID_PATH)?;
-        if !entry.file_type().is_file() {
+        if !entry.file_type().is_file()
+            || !entry
+                .path()
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+        {
             continue;
         }
         let path = entry
@@ -321,11 +335,46 @@ fn headers(root: &Path) -> Result<Vec<SourceHeader>, &'static str> {
             .and_then(Path::to_str)
             .ok_or(INVALID_PATH)?
             .replace(std::path::MAIN_SEPARATOR, "/");
-        if !path.ends_with(".md") {
-            continue;
+        if !confined_file(root, &path)? {
+            return Err(INVALID_PATH);
         }
-        check_path(root, &path, Action::Open)?;
-        let file = fs::File::open(entry.path()).map_err(|_| INVALID_PATH)?;
+        visit(entry.path(), path)?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SourceDocument {
+    path: String,
+    added_at: u64,
+}
+
+fn documents(root: &Path) -> Result<Vec<SourceDocument>, &'static str> {
+    let mut rows = Vec::new();
+    source_files(root, "raw", "pdf", |file, path| {
+        let metadata = file.symlink_metadata().map_err(|_| INVALID_PATH)?;
+        if !metadata.is_file() {
+            return Err(INVALID_PATH);
+        }
+        let added_at = metadata
+            .created()
+            .or_else(|_| metadata.modified())
+            .map_err(|_| INVALID_PATH)?
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        rows.push(SourceDocument { path, added_at });
+        Ok(())
+    })?;
+    Ok(rows)
+}
+
+fn headers(root: &Path) -> Result<Vec<SourceHeader>, &'static str> {
+    let mut rows = Vec::new();
+    let mut remaining = 32 * 1024 * 1024_usize;
+    source_files(root, "wiki", "md", |file, path| {
+        let file = fs::File::open(file).map_err(|_| INVALID_PATH)?;
         let mut reader = BufReader::new(file).take(65536);
         let mut header = String::new();
         loop {
@@ -346,8 +395,26 @@ fn headers(root: &Path) -> Result<Vec<SourceHeader>, &'static str> {
                 break;
             }
         }
-    }
+        Ok(())
+    })?;
     Ok(rows)
+}
+
+#[tauri::command]
+pub(crate) async fn list_local_source_documents(
+    app: AppHandle,
+    webview: Webview,
+    project_id: String,
+) -> Result<Vec<SourceDocument>, &'static str> {
+    if webview.label() != "main" {
+        return Err("Invalid sender");
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = project(&app, &project_id, Action::Status)?;
+        documents(Path::new(&p.path))
+    })
+    .await
+    .map_err(|_| "Could not list source documents")?
 }
 
 #[tauri::command]
@@ -360,7 +427,7 @@ pub(crate) async fn list_local_source_headers(
         return Err("Invalid sender");
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let p = project(&app, &project_id)?;
+        let p = project(&app, &project_id, Action::Status)?;
         headers(Path::new(&p.path))
     })
     .await

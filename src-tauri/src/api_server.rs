@@ -288,6 +288,7 @@ fn process_request(app: AppHandle, mut request: tiny_http::Request) {
     respond_json(request, response.status, response.body, origin.as_deref());
 }
 
+#[derive(Debug)]
 struct ApiResponse {
     status: u16,
     body: Value,
@@ -330,6 +331,7 @@ fn handle_request(
             "mcpEnabled": api_mcp_enabled(app),
             "allowUnauthenticated": api_allow_unauthenticated(app),
             "allowLanAccess": api_allow_lan_access(app),
+            "localSourceKeywordOnly": true,
             "agent": {
                 "chat": true,
                 "streaming": true,
@@ -1834,6 +1836,27 @@ struct SearchRequest {
     top_k: Option<usize>,
     include_content: Option<bool>,
     query_embedding: Option<Vec<f32>>,
+    #[serde(default)]
+    keyword_only: bool,
+}
+
+impl SearchRequest {
+    fn embedding(
+        &self,
+        config: impl FnOnce() -> Option<commands::search::SearchEmbeddingConfig>,
+    ) -> Result<Option<Vec<f32>>, ApiResponse> {
+        // A private query must stay local even with a configured embedding endpoint.
+        if self.keyword_only {
+            return Ok(None);
+        }
+        block_on_isolated(commands::search::resolve_query_embedding(
+            &self.query,
+            self.query_embedding.clone(),
+            config(),
+        ))
+        .map_err(|e| err(500, e))?
+        .map_err(|e| err(400, e))
+    }
 }
 
 #[derive(Deserialize)]
@@ -1981,16 +2004,11 @@ fn handle_search(app: &AppHandle, project_id: &str, body: &str) -> ApiResponse {
         return err(400, "query is required");
     }
     let top_k = req.top_k.unwrap_or(10).clamp(1, MAX_SEARCH_RESULTS);
-    let query = req.query;
-    let query_embedding = match block_on_isolated(commands::search::resolve_query_embedding(
-        &query,
-        req.query_embedding,
-        load_embedding_config(app),
-    )) {
-        Ok(Ok(embedding)) => embedding,
-        Ok(Err(e)) => return err(400, e),
-        Err(e) => return err(500, e),
+    let query_embedding = match req.embedding(|| load_embedding_config(app)) {
+        Ok(embedding) => embedding,
+        Err(response) => return response,
     };
+    let query = req.query;
     match block_on_isolated(commands::search::search_project_inner(
         project.path.clone(),
         query,
@@ -2002,7 +2020,11 @@ fn handle_search(app: &AppHandle, project_id: &str, body: &str) -> ApiResponse {
             "ok": true,
             "projectId": project.id,
             "mode": search.mode,
-            "note": "Search uses the shared backend hybrid retrieval service, combining keyword, vector, and one-hop knowledge-graph candidates. When embeddingConfig is enabled, the API automatically includes LanceDB vector results; clients may also pass queryEmbedding explicitly.",
+            "note": if req.keyword_only {
+                "Local keyword and graph search without embeddings."
+            } else {
+                "Search uses the shared backend hybrid retrieval service, combining keyword, vector, and one-hop knowledge-graph candidates. When embeddingConfig is enabled, the API automatically includes LanceDB vector results; clients may also pass queryEmbedding explicitly."
+            },
             "tokenHits": search.token_hits,
             "vectorHits": search.vector_hits,
             "graphHits": search.graph_hits,
