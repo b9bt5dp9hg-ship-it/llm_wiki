@@ -1832,6 +1832,18 @@ describe("cleanupWrittenFiles — page cascade", () => {
 describe("explicit source handoff", () => {
   const sourcePath = "raw/sources/forms/a.pdf"
   const batch = [{ sourcePath, folderContext: "forms" }]
+  it("does not acknowledge a failed disk write and retries the same task once", async () => {
+    mockAutoIngest.mockReturnValue(new Promise(() => {}))
+    mockWriteFile.mockRejectedValueOnce(new Error("storage unavailable"))
+    await expect(localSourceQueue(TEST_ID, TEST_PATH, batch, false)).rejects.toThrow("queue_not_saved")
+    expect(mockAutoIngest).not.toHaveBeenCalled()
+    const first = getQueue()[0].id
+    const result = await localSourceQueue(TEST_ID, TEST_PATH, batch, false)
+    expect(result.tasks.map((t) => t.id)).toEqual([first])
+    expect(JSON.parse(mockWriteFile.mock.calls[1][1] as string)).toMatchObject([{ id: first }])
+    await waitFor(() => mockAutoIngest.mock.calls.length === 1)
+  })
+
   it("does not schedule a rerun while a task is processing or restart a cancelled task", async () => {
     mockAutoIngest.mockReturnValue(new Promise(() => {}))
     const id = await enqueueIngest(TEST_ID, sourcePath)

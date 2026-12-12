@@ -103,11 +103,12 @@ let switchingQueue = 0
 interface QueueWriteRequest {
   path: string
   snapshot: string
-  resolve: () => void
+  resolve: (saved: boolean) => void
 }
 const pendingActiveQueueWrites: QueueWriteRequest[] = []
 let activeQueueWriteRunning = false
 let activeQueueWriteEpoch = 0
+let handoffNeedsSave = false
 
 function resetQueueAccounting(): void {
   completedSinceIdle = 0
@@ -128,13 +129,13 @@ function queueFilePath(projectPath: string): string {
   return `${normalizePath(projectPath)}/.llm-wiki/ingest-queue.json`
 }
 
-async function saveQueue(projectPath: string): Promise<void> {
+async function saveQueue(projectPath: string, requirePersistence = false): Promise<void> {
   // Capture the snapshot now, then serialize writes so an older async write
   // can never land after a newer queue state.
   const toSave = queue.filter((t) => t.status !== "done")
   notifyQueueListeners()
   const snapshot = JSON.stringify(toSave, null, 2)
-  await new Promise<void>((resolve) => {
+  const saved = await new Promise<boolean>((resolve) => {
     pendingActiveQueueWrites.push({
       path: queueFilePath(projectPath),
       snapshot,
@@ -142,6 +143,7 @@ async function saveQueue(projectPath: string): Promise<void> {
     })
     void drainActiveQueueWrites()
   })
+  if (requirePersistence && !saved) throw new Error("queue_not_saved")
 }
 
 async function drainActiveQueueWrites(): Promise<void> {
@@ -150,12 +152,14 @@ async function drainActiveQueueWrites(): Promise<void> {
   if (!request) return
   const epoch = activeQueueWriteEpoch
   activeQueueWriteRunning = true
+  let saved = false
   try {
     await writeFile(request.path, request.snapshot)
+    saved = true
   } catch {
     // Queue persistence is best-effort; the in-memory queue remains authoritative.
   } finally {
-    request.resolve()
+    request.resolve(saved && epoch === activeQueueWriteEpoch)
     if (epoch === activeQueueWriteEpoch) {
       activeQueueWriteRunning = false
       void drainActiveQueueWrites()
@@ -546,9 +550,13 @@ export async function localSourceQueue(
     if (currentProjectPath !== pp) throw new Error("project_changed")
     if (paused || blockedOnLlmConfig) return snapshot(queue, true)
     const epoch = queueEpoch
-    if (apply(queue)) {
-      await saveQueue(pp)
+    // If persistence fails, keep the in-memory task. The next handoff or
+    // status check must flush it before the caller can see an acknowledgement.
+    if (apply(queue) || handoffNeedsSave) {
+      handoffNeedsSave = true
+      await saveQueue(pp, true)
       if (epoch !== queueEpoch) throw new Error("project_changed")
+      handoffNeedsSave = false
       processNext(projectId)
     }
     return snapshot(queue, paused || blockedOnLlmConfig)
@@ -1031,7 +1039,8 @@ export function clearQueueState(): void {
   resetQueueAccounting()
   activeQueueWriteEpoch += 1
   activeQueueWriteRunning = false
-  for (const request of pendingActiveQueueWrites.splice(0)) request.resolve()
+  handoffNeedsSave = false
+  for (const request of pendingActiveQueueWrites.splice(0)) request.resolve(false)
   commitCoordinator = new IngestCommitCoordinator()
   workerLimit = 1
   notifyQueueListeners()
