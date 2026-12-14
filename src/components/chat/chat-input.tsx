@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState, useCallback } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from "react"
 import { BrainCircuit, ChevronDown, FileSearch, FileText, Globe2, ImagePlus, Send, Sparkles, Square, X } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
+import { registerPreviewEditor } from "@/lib/preview-file-session"
 import { isImeComposing } from "@/lib/keyboard-utils"
 import type { MessageImage } from "@/stores/chat-store"
 import type { ChatAgentMode, ChatRetrievalMode } from "@/lib/chat-agent-types"
@@ -152,6 +153,10 @@ interface ChatInputProps {
   placeholder?: string
 }
 
+export function hasPendingChatInput(text: string, images: number, contextFiles: number) {
+  return text.length > 0 || images > 0 || contextFiles > 0
+}
+
 export function ChatInput({
   onSend,
   onStop,
@@ -177,6 +182,11 @@ export function ChatInput({
   const { t } = useTranslation()
   const [value, setValue] = useState("")
   const [images, setImages] = useState<MessageImage[]>([])
+  // The composer is unmounted when a page opens, even in the same project.
+  const dirty = hasPendingChatInput(value, images.length, selectedContextFiles.length)
+  useLayoutEffect(() => {
+    if (dirty) return registerPreviewEditor(() => true)
+  }, [dirty])
   const [imageError, setImageError] = useState<string | null>(null)
   const [showSkills, setShowSkills] = useState(false)
   const [cursorPosition, setCursorPosition] = useState(0)

@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "@/commands/fs"
+import { readFile, writeFile, fileExists } from "@/commands/fs"
 import { autoIngest } from "./ingest"
 import { normalizePath, isAbsolutePath, getRelativePath, confineWikiFilePath } from "@/lib/path-utils"
 import { getProjectPathById } from "@/lib/project-identity"
@@ -99,14 +99,16 @@ let processedSinceDrain = false
 // cancels a long-running judgment instead of burning tokens.
 let sweepAbortController: AbortController | null = null
 let inactiveQueueWrite: Promise<void> = Promise.resolve()
+let switchingQueue = 0
 interface QueueWriteRequest {
   path: string
   snapshot: string
-  resolve: () => void
+  resolve: (saved: boolean) => void
 }
 const pendingActiveQueueWrites: QueueWriteRequest[] = []
 let activeQueueWriteRunning = false
 let activeQueueWriteEpoch = 0
+const unconfirmedHandoffs = new Set<string>()
 
 function resetQueueAccounting(): void {
   completedSinceIdle = 0
@@ -127,13 +129,13 @@ function queueFilePath(projectPath: string): string {
   return `${normalizePath(projectPath)}/.llm-wiki/ingest-queue.json`
 }
 
-async function saveQueue(projectPath: string): Promise<void> {
+async function saveQueue(projectPath: string, requirePersistence = false): Promise<void> {
   // Capture the snapshot now, then serialize writes so an older async write
   // can never land after a newer queue state.
   const toSave = queue.filter((t) => t.status !== "done")
   notifyQueueListeners()
   const snapshot = JSON.stringify(toSave, null, 2)
-  await new Promise<void>((resolve) => {
+  const saved = await new Promise<boolean>((resolve) => {
     pendingActiveQueueWrites.push({
       path: queueFilePath(projectPath),
       snapshot,
@@ -141,6 +143,7 @@ async function saveQueue(projectPath: string): Promise<void> {
     })
     void drainActiveQueueWrites()
   })
+  if (requirePersistence && !saved) throw new Error("queue_not_saved")
 }
 
 async function drainActiveQueueWrites(): Promise<void> {
@@ -149,12 +152,14 @@ async function drainActiveQueueWrites(): Promise<void> {
   if (!request) return
   const epoch = activeQueueWriteEpoch
   activeQueueWriteRunning = true
+  let saved = false
   try {
     await writeFile(request.path, request.snapshot)
+    saved = true
   } catch {
     // Queue persistence is best-effort; the in-memory queue remains authoritative.
   } finally {
-    request.resolve()
+    request.resolve(saved && epoch === activeQueueWriteEpoch)
     if (epoch === activeQueueWriteEpoch) {
       activeQueueWriteRunning = false
       void drainActiveQueueWrites()
@@ -162,7 +167,7 @@ async function drainActiveQueueWrites(): Promise<void> {
   }
 }
 
-async function loadQueue(projectPath: string, projectId: string): Promise<IngestTask[]> {
+async function loadQueue(projectPath: string, projectId: string, strict = false): Promise<IngestTask[]> {
   try {
     const raw = await readFile(queueFilePath(projectPath))
     const tasks = JSON.parse(raw) as IngestTask[]
@@ -173,7 +178,10 @@ async function loadQueue(projectPath: string, projectId: string): Promise<Ingest
       ...t,
       projectId: t.projectId ?? projectId,
     }))
-  } catch {
+  } catch (error) {
+    // An API client must never replace a corrupt or unavailable queue with
+    // just the newly requested tasks. Only a genuinely new queue starts empty.
+    if (strict && await fileExists(queueFilePath(projectPath))) throw error
     return []
   }
 }
@@ -498,6 +506,74 @@ export async function enqueueInactiveProjectBatch(
   })
   await operation
   return written ? ids : []
+}
+
+/**
+ * Idempotent handoff from the local API. Unlike a file-change notification
+ * this is a request to ensure work exists, never to append a second pass.
+ * Check and update in one turn, sharing the inactive writer with file sync.
+ */
+export async function localSourceQueue(
+  projectId: string,
+  projectPath: string,
+  files: Array<{ sourcePath: string; folderContext: string }>,
+  retry: boolean,
+  withPages: ReadonlySet<string> = new Set(),
+): Promise<{ tasks: IngestTask[]; paused: boolean }> {
+  const pp = normalizePath(projectPath)
+  const snapshot = (tasks: IngestTask[], stopped: boolean) => ({
+    tasks: tasks.filter((task) => task.projectId === projectId && task.status !== "done")
+      .map((task) => ({ ...task, sourcePath: getRelativePath(task.sourcePath, pp) })),
+    paused: stopped,
+  })
+  const apply = (tasks: IngestTask[]) => {
+    let changed = false
+    for (const { sourcePath, folderContext } of files) {
+      const source = confineRestoredSourcePath(sourcePath, pp)
+      if (!source) throw new Error("invalid_source")
+      const matching = tasks.filter((t) => t.projectId === projectId && t.status !== "done" &&
+        getRelativePath(t.sourcePath, pp).normalize() === source.normalize())
+      if (matching.length) {
+        if (!retry || matching.length !== 1 || matching[0].status !== "failed") continue
+        Object.assign(matching[0], { status: "pending", error: null, retryCount: 0 })
+        if (tasks === queue) unconfirmedHandoffs.add(matching[0].id)
+      } else {
+        if (withPages.has(sourcePath)) continue
+        const id = generateId()
+        if (tasks === queue) unconfirmedHandoffs.add(id)
+        tasks.push({
+          id, projectId, sourcePath: source, folderContext,
+          status: "pending", addedAt: Date.now(), error: null, retryCount: 0,
+        })
+      }
+      changed = true
+    }
+    return changed
+  }
+  if (switchingQueue) throw new Error("queue_busy")
+  if (currentProjectId === projectId) {
+    if (currentProjectPath !== pp) throw new Error("project_changed")
+    if (paused || blockedOnLlmConfig) return snapshot(queue, true)
+    const epoch = queueEpoch
+    // If persistence fails, keep the in-memory task. The next handoff or
+    // status check must flush it before the caller can see an acknowledgement.
+    if (apply(queue) || unconfirmedHandoffs.size) {
+      const saving = [...unconfirmedHandoffs]
+      await saveQueue(pp, true)
+      if (epoch !== queueEpoch) throw new Error("project_changed")
+      for (const id of saving) unconfirmedHandoffs.delete(id)
+      processNext(projectId)
+    }
+    return snapshot(queue, paused || blockedOnLlmConfig)
+  }
+  const operation = inactiveQueueWrite.then(async () => {
+    const tasks = await loadQueue(pp, projectId, true)
+    if (switchingQueue || currentProjectId === projectId) throw new Error("queue_busy")
+    if (apply(tasks)) await writeFile(queueFilePath(pp), JSON.stringify(tasks, null, 2))
+    return snapshot(tasks, false)
+  })
+  inactiveQueueWrite = operation.then(() => {}, () => {})
+  return operation
 }
 
 /**
@@ -968,7 +1044,8 @@ export function clearQueueState(): void {
   resetQueueAccounting()
   activeQueueWriteEpoch += 1
   activeQueueWriteRunning = false
-  for (const request of pendingActiveQueueWrites.splice(0)) request.resolve()
+  unconfirmedHandoffs.clear()
+  for (const request of pendingActiveQueueWrites.splice(0)) request.resolve(false)
   commitCoordinator = new IngestCommitCoordinator()
   workerLimit = 1
   notifyQueueListeners()
@@ -984,6 +1061,11 @@ export function clearQueueState(): void {
  * Must be `await`ed — the disk flush is async.
  */
 export async function pauseQueue(): Promise<void> {
+  switchingQueue++
+  try { await pauseCurrentQueue() } finally { switchingQueue-- }
+}
+
+async function pauseCurrentQueue(): Promise<void> {
   clearUsageLimitAutoResume()
   if (!currentProjectId || !currentProjectPath) {
     // Nothing to pause (no active project)
@@ -1061,6 +1143,12 @@ export async function restoreQueue(
   projectPath: string,
   _autoResume = true,
 ): Promise<void> {
+  switchingQueue++
+  try { await restoreCurrentQueue(projectId, projectPath) } finally { switchingQueue-- }
+}
+
+async function restoreCurrentQueue(projectId: string, projectPath: string): Promise<void> {
+  unconfirmedHandoffs.clear()
   queueEpoch += 1
   const pp = normalizePath(projectPath)
   // Defensive: reset in-memory state (should already be empty via
@@ -1388,7 +1476,7 @@ async function processNext(projectId: string): Promise<void> {
       const next = queue.find((task) =>
         task.projectId === projectId &&
         task.status === "pending" &&
-        !activeRuns.has(task.id)
+        !unconfirmedHandoffs.has(task.id) && !activeRuns.has(task.id)
       )
       if (!next) break
       if (!(await startTask(projectId, next))) break
@@ -1397,7 +1485,7 @@ async function processNext(projectId: string): Promise<void> {
     const hasRunnablePending = queue.some((task) =>
       task.projectId === projectId &&
       task.status === "pending" &&
-      !activeRuns.has(task.id)
+      !unconfirmedHandoffs.has(task.id) && !activeRuns.has(task.id)
     )
     if (activeRuns.size === 0 && !hasRunnablePending) {
       const pathAtDrain = currentProjectPath
@@ -1410,7 +1498,7 @@ async function processNext(projectId: string): Promise<void> {
     const hasRunnable = queue.some((task) =>
       task.projectId === projectId &&
       task.status === "pending" &&
-      !activeRuns.has(task.id)
+      !unconfirmedHandoffs.has(task.id) && !activeRuns.has(task.id)
     )
     const hasAnyPending = queue.some((task) =>
       task.projectId === projectId && task.status === "pending"

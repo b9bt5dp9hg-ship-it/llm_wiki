@@ -1,4 +1,5 @@
 import { create } from "zustand"
+import type { InboxFilter, DocumentFile } from "@/lib/source-inbox"
 import type { WikiProject, FileNode } from "@/types/wiki"
 import { DEFAULT_SOURCE_WATCH_CONFIG } from "@/lib/source-watch-config"
 import {
@@ -418,6 +419,11 @@ interface WikiState {
    * This is transient navigation state and must not be persisted.
    */
   previewReturnView: Exclude<WikiState["activeView"], "wiki"> | null
+  /** In-memory only. A preview unmounts the inbox, but a project change clears it. */
+  inboxFocus: (DocumentFile & { requestId: string }) | null
+  focusInbox: (file: DocumentFile, requestId: string) => void
+  inboxFilters: { filter: InboxFilter; query: string }
+  setInboxFilters: (changes: Partial<WikiState["inboxFilters"]>) => void
   previewBackStack: string[]
   previewForwardStack: string[]
   /**
@@ -435,7 +441,7 @@ interface WikiState {
    * one wiki-relative) still works.
    */
   pendingScrollImageSrc: string | null
-  activeView: "chat" | "wiki" | "sources" | "search" | "graph" | "lint" | "review" | "skills" | "settings"
+  activeView: "chat" | "wiki" | "inbox" | "sources" | "search" | "graph" | "lint" | "review" | "skills" | "settings"
   llmConfig: LlmConfig
   /** Persisted global/default config, kept separate while a project override is effective. */
   globalLlmConfig: LlmConfig
@@ -505,6 +511,8 @@ export const useWikiStore = create<WikiState>((set) => ({
   previewContentPath: null,
   previewContentNonce: 0,
   externalPreview: null,
+  inboxFocus: null,
+  inboxFilters: { filter: "week", query: "" },
   previewReturnView: null,
   previewBackStack: [],
   previewForwardStack: [],
@@ -548,7 +556,7 @@ export const useWikiStore = create<WikiState>((set) => ({
 
   dataVersion: 0,
 
-  setProject: (project) => set({ project }),
+  setProject: (project) => set({ project, inboxFocus: null, inboxFilters: { filter: "week", query: "" } }),
   setFileTree: (fileTree, options) => {
     if (options?.syncPathIndex === false) {
       set({ fileTree })
@@ -638,7 +646,11 @@ export const useWikiStore = create<WikiState>((set) => ({
     }),
   setExternalPreview: (externalPreview) => set({ externalPreview }),
   setPendingScrollImageSrc: (pendingScrollImageSrc) => set({ pendingScrollImageSrc }),
-  setActiveView: (activeView) => set({ activeView, previewReturnView: null }),
+  focusInbox: ({ path, addedAt }, requestId) => set({
+    activeView: "inbox", inboxFocus: { path, addedAt, requestId }, previewReturnView: null,
+  }),
+  setInboxFilters: (changes) => set((state) => ({ inboxFilters: { ...state.inboxFilters, ...changes } })),
+  setActiveView: (activeView) => set({ activeView, inboxFocus: null, previewReturnView: null }),
   searchApiConfig: {
     provider: "none",
     apiKey: "",

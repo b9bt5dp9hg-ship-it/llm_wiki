@@ -883,6 +883,10 @@
         "endpointSearchNote": "JSON body：{ query, topK?, includeContent?, queryEmbedding? }。配置嵌入后使用统一的关键词 + 向量检索。",
         "endpointGraphNote": "?q=…&nodeType=…&limit=N —— 基于 wiki/*.md 的双链图谱。",
         "endpointRescanNote": "使用你的资料文件夹监控配置触发后端重新扫描。",
+        "endpointSourceStatusNote": "检查 PDF 路径和已验证的来源页面。仅限本机，需要令牌。",
+        "endpointSourceEnqueueNote": "将缺失的 PDF 加入队列一次。设置 retry 可重试失败任务。仅限本机，需要令牌。",
+        "endpointSourceOpenNote": "在项目收件箱中定位已有的 PDF，不加入队列。仅限本机，需要令牌。",
+        "endpointOpenPageNote": "在桌面应用中打开 Wiki 页面。仅限本机，需要令牌。",
         "endpointEmbedPageNote": "为一个已有的 wiki/*.md 页面建立向量索引。JSON body：{ path, force? }。返回 revision 和写入的分块数量。始终需要 Token。",
         "endpointChatNote": "Agent 对话。默认返回 JSON；使用 stream: true 或 Accept: text/event-stream 可启用 SSE 流式输出。此接口始终需要 Token。",
         "endpointChatCancelNote": "取消指定会话当前正在执行的 Agent 回合。此接口始终需要 Token。"

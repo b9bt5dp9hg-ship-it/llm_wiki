@@ -572,6 +572,28 @@ describe("project file sync", () => {
     ])
   })
 
+  it("keeps a focused PDF and externally managed folders out of the automatic startup import", async () => {
+    const { startProjectFileSync } = await import("@/lib/project-file-sync")
+    const { useWikiStore } = await import("@/stores/wiki-store")
+    const project = { id: "A", name: "A", path: "/tmp/a" }
+    useWikiStore.getState().setProject(project)
+    mocks.fileExists.mockImplementation(async (path) => path === "/tmp/a/raw/sources/incoming/.llm-wiki-manual")
+    const files = ["incoming/old.pdf", "incoming/2025/other.pdf", "Prüfung.pdf", "allowed.pdf"]
+    mocks.startProjectFileWatcher.mockResolvedValueOnce({
+      queue: { version: 1, tasks: [] },
+      changedTasks: files.map((name, i) => ({
+        id: "input-" + i, projectId: project.id, path: "raw/sources/" + name,
+        kind: i === 1 ? "modified" : "created", status: "done", createdAt: 1,
+        updatedAt: 1, retryCount: 0, needsRerun: false,
+      })),
+    } as never)
+    await startProjectFileSync(project, undefined, "raw/sources/Prüfung.pdf".normalize("NFD"))
+    expect(mocks.enqueueBatch).toHaveBeenCalledTimes(1)
+    expect(mocks.enqueueBatch).toHaveBeenCalledWith("A", [
+      { sourcePath: "raw/sources/allowed.pdf", folderContext: "" },
+    ])
+  })
+
   it("enqueues existing XML when source watch restarts with xml newly allowed", async () => {
     const { startProjectFileSync } = await import("@/lib/project-file-sync")
     const { useWikiStore } = await import("@/stores/wiki-store")

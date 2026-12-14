@@ -20,6 +20,7 @@ use walkdir::WalkDir;
 use crate::cors::{local_cors_headers, request_origin};
 use crate::{agent, clip_server, commands, server_bind};
 
+pub(crate) mod local_sources;
 #[path = "wiki_graph_links.rs"]
 mod wiki_graph_links;
 use wiki_graph_links::{
@@ -278,7 +279,7 @@ fn process_request(app: AppHandle, mut request: tiny_http::Request) {
     }
 
     let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        handle_request(&app, &method, &url, &body, &headers)
+        handle_request(&app, &method, &url, &body, &headers, request.remote_addr())
     }))
     .unwrap_or_else(|payload| {
         eprintln!("[API Server] request panicked: {payload:?}");
@@ -287,6 +288,7 @@ fn process_request(app: AppHandle, mut request: tiny_http::Request) {
     respond_json(request, response.status, response.body, origin.as_deref());
 }
 
+#[derive(Debug)]
 struct ApiResponse {
     status: u16,
     body: Value,
@@ -309,6 +311,7 @@ fn handle_request(
     url: &str,
     body: &str,
     headers: &[(String, String)],
+    peer: Option<&std::net::SocketAddr>,
 ) -> ApiResponse {
     let (path, query) = split_url(url);
     if path == "/health" || path == format!("{API_PREFIX}/health") {
@@ -328,6 +331,7 @@ fn handle_request(
             "mcpEnabled": api_mcp_enabled(app),
             "allowUnauthenticated": api_allow_unauthenticated(app),
             "allowLanAccess": api_allow_lan_access(app),
+            "localSourceKeywordOnly": true,
             "agent": {
                 "chat": true,
                 "streaming": true,
@@ -345,6 +349,14 @@ fn handle_request(
         // and tells well-behaved clients to back off rather than
         // retry instantly the way 401 would.
         return err(503, "API server is disabled in Settings → API Server");
+    }
+    if let Some((id, action)) = local_sources::route(method, &path) {
+        // These endpoints can change the active document or start billable work.
+        // Ignore forwarding headers and never accept credentials in the URL.
+        if !local_sources::allowed(peer, is_token_authorized(app, "", headers)) {
+            return err(401, "Unauthorized");
+        }
+        return local_sources::handle(app, id, action, body);
     }
     if is_token_required_request(&method, &path) && !is_token_authorized(app, query, headers) {
         return err(401, "Unauthorized");
@@ -1824,6 +1836,27 @@ struct SearchRequest {
     top_k: Option<usize>,
     include_content: Option<bool>,
     query_embedding: Option<Vec<f32>>,
+    #[serde(default)]
+    keyword_only: bool,
+}
+
+impl SearchRequest {
+    fn embedding(
+        &self,
+        config: impl FnOnce() -> Option<commands::search::SearchEmbeddingConfig>,
+    ) -> Result<Option<Vec<f32>>, ApiResponse> {
+        // A private query must stay local even with a configured embedding endpoint.
+        if self.keyword_only {
+            return Ok(None);
+        }
+        block_on_isolated(commands::search::resolve_query_embedding(
+            &self.query,
+            self.query_embedding.clone(),
+            config(),
+        ))
+        .map_err(|e| err(500, e))?
+        .map_err(|e| err(400, e))
+    }
 }
 
 #[derive(Deserialize)]
@@ -1971,16 +2004,11 @@ fn handle_search(app: &AppHandle, project_id: &str, body: &str) -> ApiResponse {
         return err(400, "query is required");
     }
     let top_k = req.top_k.unwrap_or(10).clamp(1, MAX_SEARCH_RESULTS);
-    let query = req.query;
-    let query_embedding = match block_on_isolated(commands::search::resolve_query_embedding(
-        &query,
-        req.query_embedding,
-        load_embedding_config(app),
-    )) {
-        Ok(Ok(embedding)) => embedding,
-        Ok(Err(e)) => return err(400, e),
-        Err(e) => return err(500, e),
+    let query_embedding = match req.embedding(|| load_embedding_config(app)) {
+        Ok(embedding) => embedding,
+        Err(response) => return response,
     };
+    let query = req.query;
     match block_on_isolated(commands::search::search_project_inner(
         project.path.clone(),
         query,
@@ -1992,7 +2020,11 @@ fn handle_search(app: &AppHandle, project_id: &str, body: &str) -> ApiResponse {
             "ok": true,
             "projectId": project.id,
             "mode": search.mode,
-            "note": "Search uses the shared backend hybrid retrieval service, combining keyword, vector, and one-hop knowledge-graph candidates. When embeddingConfig is enabled, the API automatically includes LanceDB vector results; clients may also pass queryEmbedding explicitly.",
+            "note": if req.keyword_only {
+                "Local keyword and graph search without embeddings."
+            } else {
+                "Search uses the shared backend hybrid retrieval service, combining keyword, vector, and one-hop knowledge-graph candidates. When embeddingConfig is enabled, the API automatically includes LanceDB vector results; clients may also pass queryEmbedding explicitly."
+            },
             "tokenHits": search.token_hits,
             "vectorHits": search.vector_hits,
             "graphHits": search.graph_hits,
@@ -2774,7 +2806,7 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    fn test_project_dir() -> PathBuf {
+    pub(super) fn test_project_dir() -> PathBuf {
         // Per-process atomic sequence appended to the timestamp so two
         // tests calling this concurrently can't collide on the same dir
         // (nanos alone are not unique enough under parallel `cargo test`,

@@ -9,6 +9,7 @@ vi.mock("./ingest", () => ({
 // Mock fs so we don't hit the real filesystem.
 vi.mock("@/commands/fs", () => ({
   readFile: vi.fn(),
+  fileExists: vi.fn().mockResolvedValue(true),
   writeFile: vi.fn(),
   listDirectory: vi.fn(),
   deleteFile: vi.fn(),
@@ -59,6 +60,7 @@ import {
   enqueueIngest,
   enqueueBatch,
   enqueueInactiveProjectBatch,
+  localSourceQueue,
   discardInactiveProjectTasksForSources,
   retryTask,
   retryTasks,
@@ -1824,5 +1826,71 @@ describe("cleanupWrittenFiles — page cascade", () => {
       "C:/proj",
       "C:/proj/wiki\\concepts\\rope.md",
     )
+  })
+})
+
+describe("explicit source handoff", () => {
+  const sourcePath = "raw/sources/forms/a.pdf"
+  const batch = [{ sourcePath, folderContext: "forms" }]
+  it("does not acknowledge a failed disk write and retries the same task once", async () => {
+    mockAutoIngest.mockReturnValue(new Promise(() => {}))
+    mockWriteFile.mockRejectedValueOnce(new Error("storage unavailable"))
+    await expect(localSourceQueue(TEST_ID, TEST_PATH, batch, false)).rejects.toThrow("queue_not_saved")
+    expect(mockAutoIngest).not.toHaveBeenCalled()
+    const first = getQueue()[0].id
+    const result = await localSourceQueue(TEST_ID, TEST_PATH, batch, false)
+    expect(result.tasks.map((t) => t.id)).toEqual([first])
+    expect(JSON.parse(mockWriteFile.mock.calls[1][1] as string)).toMatchObject([{ id: first }])
+    await waitFor(() => mockAutoIngest.mock.calls.length === 1)
+  })
+
+  it("holds an unconfirmed task when a different enqueue wakes the worker", async () => {
+    mockAutoIngest.mockReturnValue(new Promise(() => {}))
+    mockWriteFile.mockRejectedValueOnce(new Error("storage unavailable"))
+    await expect(localSourceQueue(TEST_ID, TEST_PATH, batch, false)).rejects.toThrow("queue_not_saved")
+    await enqueueIngest(TEST_ID, "raw/sources/another.pdf")
+    await waitFor(() => getQueue().some((t) => t.status === "processing"))
+    expect(getQueue().find((t) => t.sourcePath === sourcePath)?.status).toBe("pending")
+  })
+
+  it("repairs a partial source but never creates a new task for a complete page", async () => {
+    const pages = new Set([sourcePath])
+    mockReadFile.mockResolvedValue("[]")
+    const complete = await localSourceQueue(TEST_ID_B, TEST_PATH_B, batch, true, pages)
+    expect(complete.tasks).toHaveLength(0)
+    mockReadFile.mockResolvedValue(JSON.stringify([{ id: "partial", projectId: TEST_ID_B, status: "failed", sourcePath }]))
+    const repaired = await localSourceQueue(TEST_ID_B, TEST_PATH_B, batch, true, pages)
+    expect(repaired.tasks).toMatchObject([{ id: "partial", status: "pending" }])
+  })
+
+  it("does not schedule a rerun while a task is processing or restart a cancelled task", async () => {
+    mockAutoIngest.mockReturnValue(new Promise(() => {}))
+    const id = await enqueueIngest(TEST_ID, sourcePath)
+    await waitFor(() => getQueue().some((task) => task.status === "processing"))
+    await localSourceQueue(TEST_ID, TEST_PATH, batch, true)
+    expect(getQueue()).toHaveLength(1)
+    await cancelTask(id)
+    const result = await localSourceQueue(TEST_ID, TEST_PATH, batch, true)
+    expect(result.tasks.map((t) => t.status)).toEqual(["cancelled"])
+  })
+
+  it("retries only explicit failures and never resumes a paused project", async () => {
+    pauseProcessing()
+    await localSourceQueue(TEST_ID, TEST_PATH, batch, true)
+    expect(getQueue()).toHaveLength(0)
+    expect(isQueuePaused()).toBe(true)
+    const entry = { id: "original", projectId: TEST_ID_B, status: "failed", sourcePath }
+    mockReadFile.mockResolvedValue(JSON.stringify([entry]))
+    await localSourceQueue(TEST_ID_B, TEST_PATH_B, batch, false)
+    expect(mockWriteFile).not.toHaveBeenCalled()
+    const result = await localSourceQueue(TEST_ID_B, TEST_PATH_B, batch, true)
+    expect(result.tasks).toMatchObject([{ id: entry.id, status: "pending" }])
+    expect(mockWriteFile).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not overwrite damaged inactive queues", async () => {
+    mockReadFile.mockResolvedValue("{")
+    await expect(localSourceQueue(TEST_ID_B, TEST_PATH_B, batch, false)).rejects.toThrow()
+    expect(mockWriteFile).not.toHaveBeenCalled()
   })
 })

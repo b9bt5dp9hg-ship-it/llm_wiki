@@ -9,10 +9,11 @@ export type PreviewFileWriteOutcome =
   | { status: "applied"; path: string; content: string; token: number }
   | { status: "stale"; token: number }
 
-function createSerialQueue(): { enqueue: <T>(job: () => Promise<T>) => Promise<T> } {
+function createSerialQueue() {
   let tail: Promise<unknown> = Promise.resolve()
   let pending = 0
   return {
+    busy: () => pending > 0,
     enqueue<T>(job: () => Promise<T>): Promise<T> {
       pending++
       let run: Promise<T>
@@ -55,6 +56,7 @@ export function createPreviewFileSession(
   let activePath: string | null = null
   let scheduledTimer: ReturnType<typeof setTimeout> | null = null
   const writes = createSerialQueue()
+  let saveFailed = false
 
   function clearScheduledWrite() {
     if (scheduledTimer === null) return
@@ -75,8 +77,10 @@ export function createPreviewFileSession(
         if (epoch !== writeEpoch || token !== writeGeneration || activePath !== path) {
           return { status: "stale", token }
         }
+        saveFailed = true
         throw error
       }
+      saveFailed = false
       return token === writeGeneration && activePath === path && epoch === writeEpoch
         ? { status: "applied", path, content, token }
         : { status: "stale", token }
@@ -84,6 +88,7 @@ export function createPreviewFileSession(
   }
 
   return {
+    hasUnsavedEdits: () => saveFailed || writes.busy() || scheduledTimer !== null,
     get generation() {
       return generation
     },
@@ -139,4 +144,15 @@ export function createPreviewFileSession(
       }, delayMs)
     },
   }
+}
+
+// External navigation cannot discard a debounced edit or a failed save.
+const activeEditors = new Set<() => boolean>()
+export function registerPreviewEditor(hasUnsavedEdits: () => boolean) {
+  activeEditors.add(hasUnsavedEdits)
+  return () => { activeEditors.delete(hasUnsavedEdits) }
+}
+
+export function previewHasUnsavedEdits() {
+  return [...activeEditors].some((dirty) => dirty())
 }

@@ -11,3 +11,10 @@ describe("API server endpoint documentation", () => {
     })
   })
 })
+
+it("documents authenticated local source operations", () => {
+  for (const action of ["sources/status", "sources/enqueue", "sources/open", "pages/open"]) {
+    expect(API_ENDPOINTS.some(({ method, path }) =>
+      method === "POST" && path === "/api/v1/projects/{id}/" + action)).toBe(true)
+  }
+})
