@@ -229,6 +229,11 @@ class SearchEngine:
         return run_codex_prompt(build_codex_args(self.codex_path, self.model), prompt, self.timeout)
 
 
+def _scratch_dir():
+    """/private/tmp (macOS, ausserhalb des Nutzer-TMPDIR); sonst das System-Temp (Linux-Testlaeufe)."""
+    return "/private/tmp" if os.path.isdir("/private/tmp") else tempfile.gettempdir()
+
+
 def _descendant_pids(root):
     """Alle lebenden Nachfahren von root aus einem ps-Schnappschuss.
 
@@ -268,8 +273,8 @@ def run_codex_prompt(args, prompt, timeout):
     descendants, next_scan = set(), 0.0
     started = time.monotonic()
     try:
-        with tempfile.TemporaryDirectory(prefix="llm-wiki-search-", dir="/private/tmp") as cwd, \
-                tempfile.TemporaryFile(dir="/private/tmp") as input_file:
+        with tempfile.TemporaryDirectory(prefix="llm-wiki-search-", dir=_scratch_dir()) as cwd, \
+                tempfile.TemporaryFile(dir=_scratch_dir()) as input_file:
             input_file.write(prompt)
             input_file.seek(0)
             proc = _spawn_codex(args,

@@ -46,6 +46,10 @@ export default defineConfig(async () => ({
 
   test: {
     environment: "node",
+    // Git worktrees live in <repo>/.worktrees/<branch>; without this the main
+    // checkout also runs every worktree's copy of the suite (545 files instead of
+    // 182), and the release build's mock tests fail on unrelated branches.
+    exclude: ["**/node_modules/**", "**/dist/**", "**/.worktrees/**"],
     // Loads .env.test.local into process.env for real-LLM tests.
     // The loader itself is a no-op if the file is absent, so this is
     // safe to keep on for every test run.
