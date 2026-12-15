@@ -127,6 +127,39 @@ class CacheTests(unittest.TestCase):
                 wc.select([self.project, dict(self.project, id="two")], name)
         self.assertEqual(wc.select([self.project], "one"), self.project)
 
+    def test_brief_preserves_evidence_but_leaves_digests_in_full_view(self):
+        stored = self.cache.put(PAGE, "2:2", [SOURCE])
+        full = self.cache.get(PAGE)
+        short = wc.brief(full)
+        for key in ("page", "lines", "status", "excerpt", "verified", "expires"):
+            self.assertEqual(full[key], short[key])
+        self.assertEqual(short["sources"], [SOURCE])
+        self.assertNotIn("sha256", short)
+        self.assertEqual(full["sha256"], stored["sha256"])
+        self.assertLess(len(json.dumps(short)), len(json.dumps(full)))
+
+    def test_brief_does_not_hide_changed_files_or_return_stale_text(self):
+        self.cache.put(PAGE, "2:2", [SOURCE])
+        self.source.unlink()
+        for page in [PAGE, "wiki/unknown.md"]:
+            value = self.cache.get(page)
+            self.assertEqual(wc.brief(value), value)
+            self.assertNotIn("excerpt", wc.brief(value))
+
+    def test_brief_cli_uses_same_scope_and_mixed_batch(self):
+        scoped = self.scoped()
+        scoped.put(PAGE, "2:2", [SOURCE], ["main.py"])
+        with patch("wiki_cache.registry", return_value=[self.project]), \
+                patch("wiki_cache.profile", return_value=("sample", self.repo)), \
+                patch("wiki_cache.Path.read_text", return_value="{}"), \
+                patch("wiki_cache.Cache", return_value=scoped), \
+                patch("sys.argv", ["wiki-cache", "get", "Example", PAGE, "wiki/unknown.md",
+                                   "--repo", "sample", "--brief"]):
+            rows = wc.cli()
+        self.assertEqual([r["status"] for r in rows], ["hit", "miss"])
+        self.assertEqual(rows[0]["sources"], [SOURCE, "code:main.py"])
+        self.assertNotIn("sha256", rows[0])
+
     def test_batch_is_bounded_and_each_page_has_its_own_result(self):
         self.cache.put(PAGE, "2:2", [])
         results = self.cache.batch([PAGE, "wiki/other.md"])

@@ -297,6 +297,16 @@ class Cache:
             self.count("graph", event)
         return dict(entry, status=event, use="navigation_only")
 
+def brief(result):
+    """Keep the original citations and validity window after all checks have run."""
+    if result["status"] != "hit":
+        return result
+    fields = ("status", "page", "lines", "verified", "expires", "excerpt")
+    short = {key: result[key] for key in fields}
+    short["sources"] = [name for name in result["sha256"] if name != result["page"]]
+    return short
+
+
 def cli():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -305,6 +315,7 @@ def cli():
         sub.add_argument("project", help="registered project name or ID")
         sub.add_argument("--repo", required=action == "graph", help="local graph profile")
         if action == "get":
+            sub.add_argument("--brief", action="store_true", help="show source names without digests")
             sub.add_argument("pages", nargs="+", help="up to three wiki/...md search results")
         if action == "put":
             sub.add_argument("page", help="wiki/...md")
@@ -327,6 +338,8 @@ def cli():
                              args.expect)
         if args.action == "get":
             results = cache.batch(args.pages)
+            if args.brief:
+                results = [brief(row) for row in results]
             return results[0] if len(results) == 1 else results
         if args.action == "graph":
             return cache.graph(args.node)

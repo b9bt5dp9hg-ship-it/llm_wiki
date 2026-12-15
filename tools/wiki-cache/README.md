@@ -30,10 +30,16 @@ registry and account. A local process with the same account has the same access.
    Always check live, high-stakes or externally authoritative facts directly.
 
 ```sh
-wiki-cache get Example wiki/concepts/process.md wiki/concepts/overview.md
+wiki-cache get Example wiki/concepts/process.md wiki/concepts/overview.md --brief
 wiki-cache put Example wiki/concepts/process.md --lines 7:10 --source raw/sources/rules.txt
 wiki-cache stats Example
 ```
+
+Use `get --brief` for routine lookups. Each hit retains the page, lines, excerpt,
+verification and expiry times and all source names. Omit `--brief` to see the
+full hashes. Both views run the same checks and report the same stale paths.
+Use durable evidence. An append-only journal used as a dependency invalidates
+the entry on every append.
 
 The cache key includes project ID, path, optional repository profile and page.
 One range per page is supported. A full SHA-256 of each declared file is checked
