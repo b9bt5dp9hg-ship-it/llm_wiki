@@ -1,7 +1,7 @@
 import type { WikiProject } from "@/types/wiki"
 import type { ProjectPathIndex } from "./wiki-page-resolver"
 import { getRelativePath, isAbsolutePath, normalizePath } from "./path-utils"
-import { recentProjectPathKey } from "./project-catalog"
+import { projectLocationKey } from "./project-catalog"
 import { localFileQuery } from "./local-file-query"
 
 export interface WorkFolder {
@@ -23,8 +23,7 @@ export type FileKind = Exclude<FolderSearch["kind"], "all">
 export type DeskFiles = ReadonlyMap<string, string>
 
 export function workspaceKey(project: WikiProject) {
-  // Copies can share an ID, and a new project can reuse an old folder.
-  return "workspace:v1:" + JSON.stringify([project.id, recentProjectPathKey(project.path)])
+  return "workspace:v1:" + projectLocationKey(project)
 }
 
 function validPath(path: unknown): path is string {

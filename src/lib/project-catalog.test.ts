@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { projectCatalog, filterProjects, parseFavorites, missingHistoryPaths, favoriteKey } from "./project-catalog"
+import { projectCatalog, filterProjects, parseFavorites, missingHistoryPaths, projectLocationKey } from "./project-catalog"
 
 const recent = { id: "p", name: "Current", path: "/docs/new" }
 const entry = (id: string, lastOpened: number, path = "/docs/" + id) =>
@@ -19,10 +19,10 @@ describe("project picker", () => {
   it("keeps the original star if another ID takes over an untimed entry's path", () => {
     const alias = { ...recent, id: "archive" }
     const current = { ...recent, lastOpened: 20 }
-    const star = [favoriteKey(alias)]
+    const star = [projectLocationKey(alias)]
     const catalog = projectCatalog([recent], [alias, current])
     expect(filterProjects(catalog, "favorites", "", star)).toEqual([])
-    expect(filterProjects(catalog, "favorites", "", [...star, favoriteKey(current)])).toEqual([current])
+    expect(filterProjects(catalog, "favorites", "", [...star, projectLocationKey(current)])).toEqual([current])
     expect(filterProjects(projectCatalog([], [alias]), "favorites", "", star)).toEqual([alias])
   })
 
@@ -42,7 +42,7 @@ describe("project picker", () => {
     const catalog = projectCatalog([recent], [stale, moved], new Set([recent.path]))
     expect(filterProjects(catalog, "all", "", [])).toEqual([moved])
     expect(filterProjects(catalog, "recent", "", [])).toEqual([moved])
-    expect(filterProjects(catalog, "favorites", "", [favoriteKey(moved), "gone"])).toEqual([moved])
+    expect(filterProjects(catalog, "favorites", "", [projectLocationKey(moved), "gone"])).toEqual([moved])
   })
 
   it("keeps live copies with a shared ID distinct and only checks ambiguous paths", async () => {
@@ -55,7 +55,7 @@ describe("project picker", () => {
     expect(paths).toEqual([recent.path])
     const catalog = projectCatalog(recents, registry, missing)
     expect(filterProjects(catalog, "recent", "", [])).toEqual(recents)
-    expect(filterProjects(catalog, "favorites", "", [favoriteKey(recent)])).toEqual([recent])
+    expect(filterProjects(catalog, "favorites", "", [projectLocationKey(recent)])).toEqual([recent])
     expect(await missingHistoryPaths(recents, registry, async () => { throw Error("offline") })).toEqual(new Set())
   })
 

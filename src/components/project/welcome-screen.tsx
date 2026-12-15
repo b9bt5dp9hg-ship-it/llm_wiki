@@ -8,7 +8,7 @@ import { useLocalSetting } from "@/components/workspace/use-local-setting"
 import { namedIconButtonProps, revealOnHoverOrFocusClass, selectRowProps } from "@/components/list-row-a11y"
 import { getRecentProjects, removeFromRecentProjects } from "@/lib/project-store"
 import { readProjectRegistry, type ProjectRegistryEntry } from "@/lib/project-identity"
-import { favoriteKey, filterProjects, missingHistoryPaths, parseFavorites, projectCatalog, type ProjectFilter } from "@/lib/project-catalog"
+import { filterProjects, missingHistoryPaths, parseFavorites, projectCatalog, projectLocationKey, type ProjectFilter } from "@/lib/project-catalog"
 import { fileExists } from "@/commands/fs"
 import type { WikiProject } from "@/types/wiki"
 import logo from "@/assets/logo.jpg"
@@ -122,7 +122,7 @@ export function WelcomeScreen({ onCreateProject, onOpenProject, onSelectProject 
             {matches.length ? (
               <ul className="max-h-[50vh] divide-y overflow-y-auto rounded-xl border">
                 {matches.map(project => {
-                  const key = favoriteKey(project)
+                  const key = projectLocationKey(project)
                   const favorite = favorites.value.includes(key)
                   const star = favorite ? (de ? "Aus Favoriten entfernen" : "Unfavorite") : (de ? "Als Favorit merken" : "Favorite")
                   return (

@@ -18,7 +18,9 @@ function validProject(p: WikiProject) {
     && !/[\x00-\x1f]/.test(p.path) && !normalizePath(p.path).split("/").includes("..")
 }
 
-export function favoriteKey(project: WikiProject) {
+// A moved folder, a copy with the same UUID and a new wiki at an old path
+// must not inherit each other's local state.
+export function projectLocationKey(project: WikiProject) {
   return JSON.stringify([project.id, recentProjectPathKey(project.path)])
 }
 
@@ -84,7 +86,7 @@ export function filterProjects(
   const terms = searchTerms(query)
   return catalog.filter(({ project, recentPaths }) => {
     if (filter === "recent" && !recentPaths.length) return false
-    if (filter === "favorites" && !favorites.includes(favoriteKey(project))) return false
+    if (filter === "favorites" && !favorites.includes(projectLocationKey(project))) return false
     const text = searchTerms(project.name + " " + project.path).join(" ")
     return terms.every(term => text.includes(term))
   }).map(entry => entry.project)

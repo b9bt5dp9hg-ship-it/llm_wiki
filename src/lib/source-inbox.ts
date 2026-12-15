@@ -5,6 +5,7 @@ import type { IngestTask } from "./ingest-queue"
 import { sourcePages, sourceStatus } from "./local-source-api"
 import { getFileStem, getRelativePath } from "./path-utils"
 import { localFileQuery } from "./local-file-query"
+import { projectLocationKey } from "./project-catalog"
 import type { WikiProject } from "@/types/wiki"
 
 export interface DocumentFile { path: string; addedAt: number }
@@ -18,7 +19,9 @@ export interface InboxDocument extends DocumentFile {
 }
 export type InboxRow = InboxDocument & { status: ReturnType<typeof sourceStatus>["status"] | "unverified" }
 export type InboxFilter = "today" | "week" | "month" | "review" | "all"
-export const inboxKey = (projectId: string) => "source-inbox:folder:" + projectId
+// The old ID-only key cannot be attributed to one of several copies. Leave it
+// untouched and remember a new filter only when the user chooses one.
+export const inboxKey = (project: WikiProject) => "source-inbox:v2:folder:" + projectLocationKey(project)
 
 function displayFile(doc: DocumentFile) {
   return {

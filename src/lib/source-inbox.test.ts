@@ -63,9 +63,16 @@ describe("project document inbox", () => {
     expect(filterInbox(all, "", "", "all", now)).toHaveLength(3)
   })
 
-  it("keeps project folder scope distinct, respects path boundaries and searches both document and page names", () => {
+  it("remembers a folder only for the same project ID and directory", () => {
+    const saved = new Map([[inboxKey(project), "A/B"]])
+    expect(saved.get(inboxKey({ ...project, path: "/copy" }))).toBeUndefined()
+    expect(saved.get(inboxKey({ ...project, id: "p2" }))).toBeUndefined()
+    expect(saved.get(inboxKey({ ...project, path: "/workspace/" }))).toBe("A/B")
+    expect(saved.has("source-inbox:folder:p")).toBe(false)
+  })
+
+  it("respects folder boundaries and searches both document and page names", () => {
     const all = makeInbox(rows, [], false)
-    expect(inboxKey("p")).not.toBe(inboxKey("p2"))
     expect(inboxFolders(rows)).toEqual(["A", "A/B", "AB"])
     expect(filterInbox(all, "A", "", "all", now)).toHaveLength(2)
     expect(filterInbox(all, "A", "RENEWAL one", "all", now).map(r => r.path)).toEqual([docs[0].path])
