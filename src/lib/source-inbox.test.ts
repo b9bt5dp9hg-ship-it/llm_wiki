@@ -15,6 +15,13 @@ const rows = snapshotInbox(project, docs, [
 ], {})
 
 describe("project document inbox", () => {
+  it("finds file numbers even when a scanner replaces slashes, without matching longer or unrelated numbers", () => {
+    const docs = ["24-26", "24_26", "124-26", "24-260", "24 other 26"].map(n => file("Büro/Letter " + n, 30))
+    const inbox = makeInbox(snapshotInbox(project, docs, [], {}), [], false)
+    expect(filterInbox(inbox, "", "BÜRO 24/26", "month", now).map(row => row.path).sort())
+      .toEqual([docs[0].path, docs[1].path].sort())
+  })
+
   it("covers the last 30 local calendar days including today and excludes tomorrow", () => {
     const dates = [file("first", 2), file("old", 1), file("future", 32), file("last", 31)]
     const all = makeInbox(snapshotInbox(project, dates, [], {}), [], false)

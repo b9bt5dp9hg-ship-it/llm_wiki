@@ -39,6 +39,23 @@ describe("local workspace", () => {
     expect(fileKind("wiki/codex-worklog.md")).toBe("journal")
   })
 
+  it("keeps case and issue numbers distinct in large folders", () => {
+    const files = new Map(["case-24_26", "case-124-26", "case-24-info-26", "pr-143", "pr-1432"]
+      .map(name => ["wiki/" + name + ".md", name]))
+    expect(findFiles(files, "24/26", "all")).toEqual(["wiki/case-24_26.md"])
+    expect(findFiles(files, "PR #143", "all")).toEqual(["wiki/pr-143.md"])
+  })
+
+  it("validates a saved search per folder independently of its checklist", () => {
+    const draft = createWorkspace("Case A")
+    const saved = { ...draft.folders[0], search: { query: "24/26", kind: "original" as const } }
+    const state = parseWorkspace({ active: 0, folders: [saved] })
+    expect(state.folders[0].search).toEqual(saved.search)
+    expect(changeFolderName(state, "Case B", true)!.folders[1].search).toBeUndefined()
+    expect(() => parseWorkspace({ active: 0, folders: [{ ...saved, search: { query: "x", kind: "external" } }] })).toThrow()
+    expect(folderHandoff(saved, new Map(), "en")).not.toContain("24/26")
+  })
+
   it("retains the active folder and its checklist across reloads, renames and removal", () => {
     const initial = createWorkspace("Reading")
     const second = changeFolderName(initial, "  Work  ", true)!

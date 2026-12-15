@@ -472,11 +472,21 @@ After install, the agent can answer prompts like "what does my LLM Wiki say abou
 - **Skill repo**: <https://github.com/nashsu/llm_wiki_skill>
 - **Trigger discipline**: it intentionally does **not** trigger on generic "search my notes" / "check my Obsidian / Notion / Logseq" — only when you explicitly name LLM Wiki / `my wiki` / `知识库`.
 
+### Returning to a project
+
+Use **Switch Project** to search the local registry by name or path. The star keeps a project in **Favorites** even after it drops out of **Recent Projects**. Removing a recent item leaves its registration and files intact. When one project matches, press Enter to open it.
+
+Open the **Wiki** view with no file selected to see **Workspace** (German **Arbeitsplatz**). Use the plus button to create a working folder for a case, research question or release. Bookmark files in the inbox, preview or workspace. The active folder holds your checklist, next step and optional follow-up date. Dates are manual visual cues. They do not trigger notifications.
+
+**Find in project** uses the existing file index. Search by file name, path, reference such as `24/26` or issue such as `#143`. Select **Save search** to recall one query and category per folder. An unavailable file stays listed until removed and cannot be opened from the workspace. A check mark records your own progress. It does not certify the file or its contents.
+
+**Copy handoff** puts the folder name, note, date, manual check marks and relative file paths on the clipboard. Review the text before sharing. Folder data and favorites use local webview storage on this device. Folders are bound to both project ID and directory, so moving a project or clearing app storage can hide or remove them. Keep permanent records in wiki pages. Removing a working folder leaves source files and pages intact.
+
 ### Project inbox and local source API
 
 Open **Inbox** in the project sidebar. Choose a folder to narrow the list to a collection. The app remembers that filter separately for each project. Switch between German and English in the inbox header.
 
-**Today** and **Last 7 days** use local calendar days. Dates come from file creation time where available, with modification time as a fallback. **Needs review** collects documents with missing or ambiguous evidence and interrupted imports. Open a PDF, inspect its source pages, or search for related records. Browsing the inbox does not enqueue documents.
+**Today**, **Last 7 days** and **Last 30 days** use local calendar days, including today. Dates come from file creation time where available, with modification time as a fallback. **Needs review** collects documents with missing or ambiguous evidence and interrupted imports. Open a PDF, inspect its source pages, or search for related records. Browsing the inbox does not enqueue documents.
 
 #### Local integration
 

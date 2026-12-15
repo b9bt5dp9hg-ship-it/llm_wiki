@@ -1,12 +1,14 @@
 import type { WikiProject } from "@/types/wiki"
 import type { ProjectPathIndex } from "./wiki-page-resolver"
 import { getRelativePath, isAbsolutePath, normalizePath } from "./path-utils"
-import { recentProjectPathKey, searchTerms } from "./project-catalog"
+import { recentProjectPathKey } from "./project-catalog"
+import { localFileQuery } from "./local-file-query"
 
 export interface WorkFolder {
   name: string
   next: string
   date: string
+  search?: FolderSearch
   items: { path: string; done: boolean }[]
 }
 
@@ -15,7 +17,9 @@ export interface Workspace {
   folders: WorkFolder[]
 }
 
-export type FileKind = "original" | "source" | "synthesis" | "research" | "journal" | "wiki"
+export const fileKinds = ["all", "original", "source", "synthesis", "research", "journal", "wiki"] as const
+export type FolderSearch = { query: string; kind: typeof fileKinds[number] }
+export type FileKind = Exclude<FolderSearch["kind"], "all">
 export type DeskFiles = ReadonlyMap<string, string>
 
 export function workspaceKey(project: WikiProject) {
@@ -59,14 +63,11 @@ export function fileKind(path: string): FileKind {
 }
 
 export function findFiles(files: DeskFiles, query: string, kind: FileKind | "all"): string[] {
-  const terms = searchTerms(query)
+  const test = query.trim() ? localFileQuery(query) : null
   const matches: string[] = []
   for (const path of files.keys()) {
     if (kind !== "all" && fileKind(path) !== kind) continue
-    if (terms.length) {
-      const text = searchTerms(path).join(" ")
-      if (!terms.every(term => text.includes(term))) continue
-    }
+    if (test && !test(path)) continue
     matches.push(path)
   }
   return matches
@@ -130,6 +131,9 @@ export function parseWorkspace(raw: unknown): Workspace {
       || names.has(nameKey(folder.name)) || typeof folder.next !== "string" || folder.next.length > 500
       || !validDate(folder.date) || !Array.isArray(folder.items)) throw new Error("Invalid folder")
     names.add(nameKey(folder.name))
+    const search = folder.search
+    if (search !== undefined && (typeof search?.query !== "string" || search.query.length > 200
+      || !fileKinds.includes(search.kind))) throw new Error("Invalid saved search")
     const seen = new Set<string>()
     for (const item of folder.items) {
       if (!validPath(item?.path) || seen.has(item.path) || typeof item.done !== "boolean") {

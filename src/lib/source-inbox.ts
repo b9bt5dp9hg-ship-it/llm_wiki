@@ -4,6 +4,7 @@ import { loadCache } from "./ingest-cache"
 import type { IngestTask } from "./ingest-queue"
 import { sourcePages, sourceStatus } from "./local-source-api"
 import { getFileStem, getRelativePath } from "./path-utils"
+import { localFileQuery } from "./local-file-query"
 import type { WikiProject } from "@/types/wiki"
 
 export interface DocumentFile { path: string; addedAt: number }
@@ -112,13 +113,11 @@ export function filterInbox(rows: InboxRow[], folder: string, search: string, fi
   const days = filter === "month" ? 30 : filter === "week" ? 7 : filter === "today" ? 1 : 0
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days + 1)
   const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
-  const words = search.trim().toLowerCase().normalize().split(/\s+/).filter(Boolean)
+  const matches = search.trim() ? localFileQuery(search) : null
   return rows.filter((row) => {
     if (folder && row.folder !== folder && !row.folder.startsWith(folder + "/")) return false
     if (filter === "review" && !["ambiguous", "missing", "failed", "cancelled"].includes(row.status)) return false
     if (days && !(row.addedAt >= +start && row.addedAt < +end)) return false
-    if (!words.length) return true
-    const text = [row.path, row.title, ...row.pageTitles].join(" ").toLowerCase().normalize()
-    return words.every((word) => text.includes(word))
+    return !matches || matches(row.path, row.title, ...row.pageTitles)
   })
 }

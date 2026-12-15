@@ -1,10 +1,16 @@
-import { useEffect, useState } from "react"
-import { FolderOpen, Plus, Clock, X } from "lucide-react"
-import { Button } from "@/components/ui/button"
-import { getRecentProjects, removeFromRecentProjects } from "@/lib/project-store"
-import type { WikiProject } from "@/types/wiki"
+import { useEffect, useMemo, useState } from "react"
+import { FolderOpen, Plus, Search, Star, X } from "lucide-react"
 import { useTranslation } from "react-i18next"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { inboxLanguage } from "@/components/inbox/inbox-labels"
+import { useLocalSetting } from "@/components/workspace/use-local-setting"
 import { namedIconButtonProps, revealOnHoverOrFocusClass, selectRowProps } from "@/components/list-row-a11y"
+import { getRecentProjects, removeFromRecentProjects } from "@/lib/project-store"
+import { readProjectRegistry, type ProjectRegistryEntry } from "@/lib/project-identity"
+import { filterProjects, parseFavorites, projectCatalog, recentProjectPathKey, type ProjectFilter } from "@/lib/project-catalog"
+import type { WikiProject } from "@/types/wiki"
+import logo from "@/assets/logo.jpg"
 
 interface WelcomeScreenProps {
   onCreateProject: () => void
@@ -12,83 +18,136 @@ interface WelcomeScreenProps {
   onSelectProject: (project: WikiProject) => void
 }
 
-export function WelcomeScreen({
-  onCreateProject,
-  onOpenProject,
-  onSelectProject,
-}: WelcomeScreenProps) {
+export function WelcomeScreen({ onCreateProject, onOpenProject, onSelectProject }: WelcomeScreenProps) {
   const { t } = useTranslation()
-  const [recentProjects, setRecentProjects] = useState<WikiProject[]>([])
+  const de = inboxLanguage() === "de"
+  const [recents, setRecents] = useState<WikiProject[]>([])
+  const [registry, setRegistry] = useState<ProjectRegistryEntry[]>([])
+  const [loadError, setLoadError] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [filter, setFilter] = useState<ProjectFilter>("recent")
+  const [query, setQuery] = useState("")
+  const favorites = useLocalSetting<string[]>("project-favorites:v1", [], parseFavorites)
 
   useEffect(() => {
-    getRecentProjects().then(setRecentProjects).catch(() => {})
+    let current = true
+    Promise.allSettled([getRecentProjects(), readProjectRegistry()]).then(([history, projects]) => {
+      if (!current) return
+      if (history.status === "fulfilled" && Array.isArray(history.value)) {
+        setRecents(history.value)
+        if (!history.value.length) setFilter("all")
+      } else {
+        setLoadError(true)
+        setFilter("all")
+      }
+      if (projects.status === "fulfilled") setRegistry(Object.values(projects.value))
+      else setLoadError(true)
+      setLoading(false)
+    })
+    return () => { current = false }
   }, [])
 
-  async function handleRemoveRecent(path: string) {
-    await removeFromRecentProjects(path)
-    const updated = await getRecentProjects()
-    setRecentProjects(updated)
+  const catalog = useMemo(() => projectCatalog(recents, registry), [recents, registry])
+  const matches = filterProjects(catalog, filter, query, favorites.value)
+  const labels = {
+    recent: de ? "Zuletzt" : t("welcome.recentProjects"),
+    favorites: de ? "Favoriten" : "Favorites",
+    all: de ? "Alle Projekte" : "All projects",
+  }
+  const search = de ? "Projekte nach Name oder Pfad suchen" : "Find projects by name or path"
+
+  async function handleRemoveRecent(project: WikiProject) {
+    try {
+      // The registry can point at a new path while history still has the old one.
+      const original = recents.find(item => item.id === project.id)
+      await removeFromRecentProjects(original?.path ?? project.path)
+      setRecents(await getRecentProjects())
+    } catch { setLoadError(true) }
   }
 
   return (
-    <div className="flex h-full items-center justify-center bg-background">
-      <div className="flex flex-col items-center gap-8 px-4">
-        <div className="text-center">
-          <h1 className="text-3xl font-bold">{t("app.title")}</h1>
-          <p className="mt-2 text-muted-foreground">
-            {t("app.subtitle")}
-          </p>
-        </div>
-
-        <div className="flex gap-3">
-          <Button onClick={onCreateProject}>
-            <Plus className="mr-2 h-4 w-4" />
-            {t("welcome.newProject")}
-          </Button>
-          <Button variant="outline" onClick={onOpenProject}>
-            <FolderOpen className="mr-2 h-4 w-4" />
-            {t("welcome.openProject")}
-          </Button>
-        </div>
-
-        {recentProjects.length > 0 && (
-          <section className="w-full max-w-md" aria-labelledby="recent-projects-heading">
-            <h2
-              id="recent-projects-heading"
-              className="mb-2 flex items-center gap-2 text-sm font-normal text-muted-foreground"
-            >
-              <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-              {t("welcome.recentProjects")}
-            </h2>
-            <ul className="m-0 list-none rounded-lg border p-0">
-              {recentProjects.map((proj) => (
-                <li
-                  key={proj.path}
-                  className="group flex items-center justify-between border-b last:border-b-0"
-                >
-                  <button
-                    {...selectRowProps(false)}
-                    onClick={() => onSelectProject(proj)}
-                    className="min-w-0 flex-1 px-4 py-3 text-left transition-colors hover:bg-accent"
-                  >
-                    <div className="truncate text-sm font-medium">{proj.name}</div>
-                    <div className="truncate text-xs text-muted-foreground">
-                      {proj.path}
-                    </div>
-                  </button>
-                  <button
-                    {...namedIconButtonProps(t("welcome.removeRecent", { name: proj.name }))}
-                    onClick={() => void handleRemoveRecent(proj.path)}
-                    className={`ml-2 mr-2 shrink-0 rounded p-1 text-muted-foreground hover:bg-destructive/10 ${revealOnHoverOrFocusClass}`}
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                </li>
+    <main className="flex h-full flex-col overflow-y-auto bg-background px-5 py-8">
+      <div className="mx-auto my-auto flex w-full max-w-xl flex-col gap-5">
+        <header className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <img className="size-10 rounded-xl" src={logo} alt="" />
+            <h1 className="text-2xl font-semibold tracking-tight">{t("app.title")}</h1>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={onCreateProject}><Plus />{de ? "Neues Projekt" : t("welcome.newProject")}</Button>
+            <Button variant="outline" onClick={onOpenProject}>
+              <FolderOpen />{de ? "Projekt öffnen" : t("welcome.openProject")}
+            </Button>
+          </div>
+        </header>
+        {loadError && <p role="alert" className="text-sm text-destructive">
+          {de ? "Projektliste unvollständig. Du kannst einen Ordner direkt öffnen." : "Project list incomplete. You can still open a folder."}
+        </p>}
+        {favorites.error && <p role="alert" className="text-sm text-destructive">
+          {de ? "Favoriten können derzeit nicht gespeichert werden." : "Favorites cannot be saved right now."}
+        </p>}
+        {!loading && catalog.length > 0 && (
+          <section aria-label={labels.all} className="space-y-3">
+            <div className="relative">
+              <Search className="absolute top-2.5 left-3 size-4 text-muted-foreground" />
+              <Input type="search" autoFocus aria-label={search} placeholder={search} value={query} className="h-9 pl-9"
+                onChange={event => {
+                  if (!query && filter === "recent" && event.target.value) setFilter("all")
+                  setQuery(event.target.value)
+                }}
+                onKeyDown={event => {
+                  if (event.key === "Escape") setQuery("")
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing && matches.length === 1) {
+                    onSelectProject(matches[0])
+                  }
+                }} />
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {(["recent", "favorites", "all"] as const).map(key => (
+                <Button key={key} size="sm" variant={filter === key ? "secondary" : "ghost"}
+                  aria-pressed={filter === key} onClick={() => setFilter(key)}>
+                  {labels[key]} <span className="tabular-nums text-muted-foreground">
+                    {filterProjects(catalog, key, query, favorites.value).length}
+                  </span>
+                </Button>
               ))}
-            </ul>
+            </div>
+            {matches.length ? (
+              <ul className="max-h-[50vh] divide-y overflow-y-auto rounded-xl border">
+                {matches.map(project => {
+                  const favorite = favorites.value.includes(project.id)
+                  const star = favorite ? (de ? "Aus Favoriten entfernen" : "Unfavorite") : (de ? "Als Favorit merken" : "Favorite")
+                  return (
+                    <li key={recentProjectPathKey(project.path)} className="group flex items-center gap-1 px-2 hover:bg-muted/50">
+                      <Button size="icon-sm" variant="ghost" aria-pressed={favorite} title={star}
+                        aria-label={star + " · " + project.name}
+                        onClick={() => favorites.save(favorite ? favorites.value.filter(id => id !== project.id)
+                          : [...favorites.value, project.id])}>
+                        <Star className={favorite ? "fill-amber-400 text-amber-700 dark:text-amber-400" : "text-muted-foreground"} />
+                      </Button>
+                      <button {...selectRowProps(false)} onClick={() => onSelectProject(project)}
+                        className="min-w-0 flex-1 rounded px-2 py-2.5 text-left">
+                        <span className="block truncate text-sm font-medium">{project.name}</span>
+                        <span className="block truncate text-xs text-muted-foreground" title={project.path}>{project.path}</span>
+                      </button>
+                      {filter === "recent" && <button
+                        {...namedIconButtonProps(de ? project.name + " aus dem Verlauf entfernen" : t("welcome.removeRecent", { name: project.name }))}
+                        onClick={() => void handleRemoveRecent(project)}
+                        className={"rounded p-2 text-muted-foreground hover:bg-destructive/10 " + revealOnHoverOrFocusClass}>
+                        <X className="size-4" aria-hidden="true" />
+                      </button>}
+                    </li>
+                  )
+                })}
+              </ul>
+            ) : <p role="status" className="rounded-xl border p-5 text-center text-sm text-muted-foreground">
+              {filter === "favorites" && !query
+                ? (de ? "Markiere Projekte mit dem Stern, um sie hier zu sehen." : "Star a project to see it here.")
+                : (de ? "Keine passenden Projekte" : "No matching projects")}
+            </p>}
           </section>
         )}
       </div>
-    </div>
+    </main>
   )
 }

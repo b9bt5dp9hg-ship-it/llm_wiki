@@ -43,7 +43,7 @@ export function projectCatalog(recent: WikiProject[], registry: ProjectRegistryE
   return [...entries.values()]
 }
 
-export function searchTerms(value: string) {
+function searchTerms(value: string) {
   return value.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").replace(/ß/g, "ss")
     .split(/[\s/\\._-]+/).filter(Boolean)
 }

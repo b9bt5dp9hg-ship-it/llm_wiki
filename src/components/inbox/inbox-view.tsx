@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useContext, useEffect, useMemo, useRef, useState } from "react"
+import { FolderBookmark, WorkspaceContext, WorkspaceLink } from "@/components/workspace/workspace-context"
 import { ArrowLeft, ArrowUpRight, BookOpen, CheckCircle2, CircleAlert, FileText, Inbox, LoaderCircle, PauseCircle, RefreshCw, Search, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -27,7 +28,9 @@ function ProjectInbox({ project }: { project: WikiProject }) {
   const focusedRow = useRef<HTMLLIElement>(null)
   const dataVersion = useWikiStore((state) => state.dataVersion)
   const open = useWikiStore((state) => state.openPathInPreview)
-  const [language, setLanguage] = useState(inboxLanguage)
+  const desk = useContext(WorkspaceContext)
+  const [localLanguage, setLanguage] = useState(inboxLanguage)
+  const language = desk?.language ?? localLanguage
   const t = messages[language]
   const { filter, query } = useWikiStore((state) => state.inboxFilters)
   const setFilters = useWikiStore((state) => state.setInboxFilters)
@@ -102,7 +105,8 @@ function ProjectInbox({ project }: { project: WikiProject }) {
   const groups = useMemo(() => {
     const now = new Date()
     const result = {} as Record<InboxFilter, InboxRow[]>
-    for (const key of filters) result[key] = filterInbox(rows, folder, query, key, now)
+    const matching = filterInbox(rows, folder, query, "all", now)
+    for (const key of filters) result[key] = key === "all" ? matching : filterInbox(matching, "", "", key, now)
     return result
   }, [rows, folder, query, day])
   const phase = error ? "unreadable" : loadedTicket === focus?.requestId ? "loaded" : "loading"
@@ -128,9 +132,11 @@ function ProjectInbox({ project }: { project: WikiProject }) {
             <p className="mt-1 text-xs text-muted-foreground">{t.subtitle}</p>
           </div>
           <div className="flex items-center gap-1">
+            <WorkspaceLink />
             <Button size="sm" variant="ghost" title={language === "en" ? "Deutsch" : "English"}
               onClick={() => {
                 const next = language === "en" ? "de" : "en"
+                if (desk) return desk.changeLanguage(next)
                 setLanguage(next)
                 try { localStorage.setItem(languageKey, next) } catch { /* optional */ }
               }}>{language === "en" ? "DE" : "EN"}</Button>
@@ -199,6 +205,7 @@ function ProjectInbox({ project }: { project: WikiProject }) {
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-1">
+                    <FolderBookmark path={row.path} />
                     <Button size="sm" variant="outline" onClick={() => openPath(row.path)}><FileText /> {t.pdf}</Button>
                     {row.pages.length === 1 && <Button size="sm" variant="secondary" onClick={() => openPath(row.pages[0])}>
                       <BookOpen /> {t.open}</Button>}
