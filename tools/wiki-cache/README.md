@@ -73,6 +73,40 @@ built_at_commit with the active version. Read actual code in the active worktree
 before making a claim or edit. A repository-scoped Wiki answer must declare at
 least one code file. No graph-supplied path is opened.
 
+## Activity reports
+
+```sh
+wiki-cache stats Example
+wiki-cache stats Example --repo demo --days 1
+wiki-cache stats --all --days 7 --daily
+wiki-cache get Example wiki/concepts/process.md --brief --no-count
+```
+
+By default, stats shows lifetime counters for the selected scope, including early
+diagnostic traffic. Explicit `--all` sums every scope in this user's local database,
+including repository profiles and historical scopes, without listing names.
+`--days N` covers the last N Berlin calendar dates including today (1 to 366).
+`--daily` also returns each active date in that window. Daily statistics start
+with this version. No dates are inferred for earlier traffic. There is no automatic
+deletion of old daily counts. Only per-day sums are stored, with no request log.
+Daily reporting needs Europe/Berlin in the system timezone database or the
+Python tzdata package. Without it, lookups still update lifetime totals and
+emit a warning. Sessions are never silently attributed to a different timezone.
+
+- A wiki page hit rate counts individual page results. A single get requesting
+  three pages can be a partial hit with two page hits and one miss. The full
+  call rate counts only calls where every requested page was a hit. Rates with
+  no observations are null. Graph navigation has separate counters.
+- `output_chars` counts all generated get replies as JSON characters, including
+  ASCII escapes, array punctuation and the final newline. In `full_hits` only,
+  compare those replies to the corresponding full Markdown pages in Unicode
+  characters. The difference can be negative. `brief` compares the compact JSON
+  with how the same results would serialize with the hashes included.
+- Counts reflect completed lookups, before output delivery. Failed commands that
+  return no lookup result are excluded. Use `--no-count` on get or graph for
+  diagnostic reads. Graph navigation can still refresh the local snapshot.
+  Output sizes describe neither actual context consumption nor billed savings.
+
 ## Storage and failure modes
 
 The private directory ~/.local/state/wiki-cache contains a SQLite database with

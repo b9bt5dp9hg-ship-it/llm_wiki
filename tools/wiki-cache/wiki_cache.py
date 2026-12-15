@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Reuse verified Wiki excerpts and Graphify navigation with separate counters."""
 import argparse
+from collections import Counter
 from contextlib import closing, contextmanager, ExitStack
+from datetime import datetime, timedelta
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
 import json
@@ -12,6 +14,7 @@ import sqlite3
 import stat
 import sys
 import time
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DAY = 86400
 MIB = 1024 * 1024
@@ -133,10 +136,10 @@ def dependency_pins(sources, code, strict):
     return pins
 
 
-def excerpt(data, lines):
+def excerpt(text, lines):
     require(re.fullmatch(r"[1-9]\d{0,6}:[1-9]\d{0,6}", lines), "Use START:END (1-based).")
     start, end = map(int, lines.split(":"))
-    rows = data.decode("utf-8").splitlines()
+    rows = text.splitlines()
     require(start <= end <= len(rows), "Invalid line range.")
     text = "\n".join(rows[start - 1:end]).strip()
     require(0 < len(text) <= 1200, "Select a nonempty excerpt of at most 1200 characters.")
@@ -162,12 +165,62 @@ def neighborhood(data, node):
             "built_at_commit": str(graph.get("built_at_commit", "unknown"))[:64], "edges": edges}
 
 
+def today():
+    return datetime.fromtimestamp(time.time(), ZoneInfo("Europe/Berlin")).date()
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=True)
+
+
+def output_length(rows):
+    # CLI returns an object for one page and an array for a batch. Include print's newline.
+    return len(encode(rows[0] if len(rows) == 1 else rows)) + 1
+
+
+def lookup_metrics(rows, original, sizes, compact):
+    metrics = Counter(row["status"] for row in rows)
+    hits = metrics["hit"]
+    length = output_length(rows)
+    metrics["output_chars"] = length
+    if hits == len(rows):
+        metrics.update(full=1, markdown_chars=sum(sizes), full_json_chars=length)
+    else:
+        metrics["partial" if hits else "none"] = 1
+    if compact:
+        metrics.update(brief=1, brief_chars=length, normal_chars=output_length(original))
+    return metrics
+
+
+def summary(metrics):
+    def percent(n, total):
+        return round(100 * n / total, 1) if total else None
+
+    w, g = metrics["wiki"], metrics["graph"]
+    statuses = {k: w[k] for k in ("hit", "miss", "stale", "expired")}
+    outcomes = {k: w[k] for k in ("full", "partial", "none")}
+    pages, calls = sum(statuses.values()), sum(outcomes.values())
+    return {
+        "wiki": dict(statuses, pages=pages, hit_pct=percent(w["hit"], pages)),
+        "calls": dict(outcomes, total=calls, full_pct=percent(w["full"], calls)),
+        "output_chars": w["output_chars"],
+        "full_hits": {"markdown_chars": w["markdown_chars"], "json_chars": w["full_json_chars"],
+                      "difference_chars": w["markdown_chars"] - w["full_json_chars"]},
+        "brief": {"calls": w["brief"], "json_chars": w["brief_chars"],
+                  "with_hashes_chars": w["normal_chars"],
+                  "difference_chars": w["normal_chars"] - w["brief_chars"]},
+        "graph": dict(g),
+    }
+
+
 class Cache:
     def __init__(self, project, state, scope=None):
-        self.root = Path(project["path"])
+        self.root = Path(project["path"]) if project else None
         self.repo = scope[1] if scope else None
-        identity = [project["id"], str(self.root), scope[0] if scope else None, str(self.repo)]
-        self.namespace = sha256(json.dumps(identity).encode()).hexdigest()
+        self.namespace = None
+        if project:
+            identity = [project["id"], str(self.root), scope[0] if scope else None, str(self.repo)]
+            self.namespace = sha256(json.dumps(identity).encode()).hexdigest()
         state.mkdir(mode=0o700, parents=True, exist_ok=True)
         meta = state.lstat()
         require(stat.S_ISDIR(meta.st_mode) and meta.st_uid == os.getuid()
@@ -183,6 +236,9 @@ class Cache:
             ns TEXT, kind TEXT, key TEXT, value TEXT, PRIMARY KEY(ns, kind, key))""")
         self.db.execute("""CREATE TABLE IF NOT EXISTS counters (
             ns TEXT, kind TEXT, event TEXT, n INTEGER, PRIMARY KEY(ns, kind, event))""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS daily (
+            ns TEXT NOT NULL, day TEXT, kind TEXT, event TEXT, n INTEGER,
+            PRIMARY KEY(ns, day, kind, event))""")
 
     def close(self):
         self.db.close()
@@ -196,16 +252,51 @@ class Cache:
         self.db.execute("INSERT OR REPLACE INTO entries VALUES (?,?,?,?)",
                         (self.namespace, kind, key, json.dumps(value)))
 
-    def count(self, kind, event):
-        self.db.execute("""INSERT INTO counters VALUES (?,?,?,1)
-            ON CONFLICT(ns,kind,event) DO UPDATE SET n=n+1""", (self.namespace, kind, event))
+    def record(self, kind, metrics):
+        # Both views are updated in the caller's single SQLite transaction.
+        self.db.executemany("""INSERT INTO counters VALUES (?,?,?,?)
+            ON CONFLICT(ns,kind,event) DO UPDATE SET n=n+excluded.n""",
+            [(self.namespace, kind, key, n) for key, n in metrics.items()
+             if key in ("hit", "miss", "expired", "stale", "refreshed")])
+        try:
+            day = today().isoformat()
+        except ZoneInfoNotFoundError:
+            print("wiki-cache: missing Europe/Berlin tzdata, recorded lifetime counts only.",
+                  file=sys.stderr)
+            return
+        self.db.executemany("""INSERT INTO daily VALUES (?,?,?,?,?)
+            ON CONFLICT(ns,day,kind,event) DO UPDATE SET n=n+excluded.n""",
+            [(self.namespace, day, kind, key, n) for key, n in metrics.items()])
 
-    def stats(self):
-        result = {"wiki": {}, "graph": {}}
-        for kind, event, n in self.db.execute("SELECT kind,event,n FROM counters WHERE ns=?",
-                                             (self.namespace,)):
-            result[kind][event] = n
-        return result
+    def stats(self, days=None, daily=False, all_scopes=False):
+        require(all_scopes or self.namespace is not None, "Select a scope.")
+        ns = None if all_scopes else self.namespace
+        if days is None:
+            require(not daily, "Use --daily with --days.")
+            result = {"wiki": {}, "graph": {}}
+            for kind, event, n in self.db.execute("""SELECT kind,event,SUM(n) FROM counters
+                    WHERE (? IS NULL OR ns=?) GROUP BY kind,event""", (ns, ns)):
+                result[kind][event] = n
+            return result
+
+        require(1 <= days <= 366, "Use 1 to 366 calendar days.")
+        end = today()
+        start = end - timedelta(days=days - 1)
+        total = {"wiki": Counter(), "graph": Counter()}
+        by_day = {}
+        for day, kind, event, n in self.db.execute("""SELECT day,kind,event,SUM(n) FROM daily
+                WHERE day BETWEEN ? AND ? AND (? IS NULL OR ns=?)
+                GROUP BY day,kind,event ORDER BY day""", (start.isoformat(), end.isoformat(), ns, ns)):
+            total[kind][event] += n
+            if daily:
+                if day not in by_day:
+                    by_day[day] = {"wiki": Counter(), "graph": Counter()}
+                by_day[day][kind][event] += n
+        report = {"from": start.isoformat(), "through": end.isoformat(), "timezone": "Europe/Berlin",
+                  "totals": summary(total)}
+        if daily:
+            report["daily"] = {day: summary(values) for day, values in by_day.items()}
+        return report
 
     @staticmethod
     def check_page(page):
@@ -231,7 +322,7 @@ class Cache:
             hashes[key], data, snapshots[key] = self.dependency(key, key == page)
             require(pin is None or pin == hashes[key], "Reviewed version changed.")
             if key == page:
-                text = excerpt(data, lines)
+                text = excerpt(data.decode("utf-8"), lines)
         now = int(time.time())
         entry = {"lines": lines, "sha256": hashes, "verified": now, "expires": now + days * DAY}
         with self.db:
@@ -244,20 +335,39 @@ class Cache:
             self.save("wiki", page, entry)
         return dict(entry, status="stored", page=page, excerpt=text)
 
-    def batch(self, pages):
+    def batch(self, pages, compact=False, count=True):
         require(1 <= len(pages) <= 3 and len(set(pages)) == len(pages),
                 "Provide up to three distinct search hits.")
         for page in pages:
             self.check_page(page)
-        return [self.get(page) for page in pages]
+        pending = [self._read(page) for page in pages]
+        original, sizes = [], []
+        # A source of the first page can change while a later source is being hashed.
+        for result, snapshots, size in pending:
+            changed = list(result.get("changed", []))
+            changed.extend(name for name in changed_files(snapshots) if name not in changed)
+            if changed:
+                result = dict(page=result["page"], status="stale", changed=changed)
+            elif result["status"] == "hit" and not result["verified"] <= time.time() < result["expires"]:
+                result = dict(page=result["page"], status="expired")
+            original.append(result)
+            sizes.append(size)
+        rows = [brief(row) for row in original] if compact else original
+        if count:
+            with self.db:
+                self.record("wiki", lookup_metrics(rows, original, sizes, compact))
+        return rows
 
     def get(self, page):
-        self.check_page(page)
+        return self.batch([page])[0]
+
+    def _read(self, page):
         entry = self.load("wiki", page)
         result = {"page": page, "status": "miss"}
+        snapshots, size = {}, 0
         if entry:
             require(page in entry["sha256"], "Missing primary fingerprint.")
-            changed, snapshots = [], {}
+            changed = []
             for key, expected in entry["sha256"].items():
                 try:
                     digest, data, snapshots[key] = self.dependency(key, key == page)
@@ -267,18 +377,17 @@ class Cache:
                         body = data
                 except (ValueError, OSError):
                     changed.append(key)
-            changed.extend(k for k in changed_files(snapshots) if k not in changed)
             if changed:
                 result.update(status="stale", changed=changed)
             elif not entry["verified"] <= time.time() < entry["expires"]:
                 result.update(status="expired")
             else:
-                result.update(entry, status="hit", excerpt=excerpt(body, entry["lines"]))
-        with self.db:
-            self.count("wiki", result["status"])
-        return result
+                text = body.decode("utf-8")
+                size = len(text)
+                result.update(entry, status="hit", excerpt=excerpt(text, entry["lines"]))
+        return result, snapshots, size
 
-    def graph(self, node):
+    def graph(self, node, count=True):
         require(self.repo and 0 < len(node) <= 512 and node.isprintable(), "Select a profile and node.")
         entry = self.load("graph", node)
         if entry and entry.get("format") != 2:
@@ -294,7 +403,8 @@ class Cache:
                 entry = dict(neighborhood(data, node), sha256=digest, format=2)
                 self.save("graph", node, entry)
             require(not changed_files({GRAPH: snapshot}), "Graph replaced during lookup.")
-            self.count("graph", event)
+            if count:
+                self.record("graph", {event: 1})
         return dict(entry, status=event, use="navigation_only")
 
 def brief(result):
@@ -312,7 +422,15 @@ def cli():
     commands = parser.add_subparsers(dest="action", required=True)
     for action in ("get", "put", "graph", "stats"):
         sub = commands.add_parser(action)
-        sub.add_argument("project", help="registered project name or ID")
+        if action == "stats":
+            sub.add_argument("project", nargs="?", help="registered project name or ID")
+            sub.add_argument("--all", action="store_true", help="sum all local scopes without names")
+            sub.add_argument("--days", type=int, help="last 1 to 366 Berlin calendar days including today")
+            sub.add_argument("--daily", action="store_true", help="include each active day in --days")
+        else:
+            sub.add_argument("project", help="registered project name or ID")
+        if action in ("get", "graph"):
+            sub.add_argument("--no-count", action="store_true", help="exclude this diagnostic lookup")
         sub.add_argument("--repo", required=action == "graph", help="local graph profile")
         if action == "get":
             sub.add_argument("--brief", action="store_true", help="show source names without digests")
@@ -328,7 +446,16 @@ def cli():
         if action == "graph":
             sub.add_argument("node", help="exact Graphify node ID")
     args = parser.parse_args()
-    project = select(registry(), args.project)
+    global_report = args.action == "stats" and args.all
+    if global_report and (args.repo or args.project):
+        parser.error("--all cannot be combined with a project or repository")
+    if not global_report and not args.project:
+        parser.error("provide a project or use stats --all")
+    if args.action == "stats" and (args.daily and args.days is None
+                                   or args.days is not None and not 1 <= args.days <= 366):
+        parser.error("use --days 1..366, optionally with --daily")
+    projects = registry()
+    project = None if global_report else select(projects, args.project)
     home = Path.home()
     config = json.loads((home / ".config/wiki-cache/repos.json").read_text()) if args.repo else {}
     scope = profile(project, args.repo, config)
@@ -337,20 +464,22 @@ def cli():
             return cache.put(args.page, args.lines, args.source, args.code, args.days, args.replace,
                              args.expect)
         if args.action == "get":
-            results = cache.batch(args.pages)
-            if args.brief:
-                results = [brief(row) for row in results]
+            results = cache.batch(args.pages, compact=args.brief, count=not args.no_count)
             return results[0] if len(results) == 1 else results
         if args.action == "graph":
-            return cache.graph(args.node)
-        return cache.stats()
+            return cache.graph(args.node, count=not args.no_count)
+        return cache.stats(days=args.days, daily=args.daily, all_scopes=global_report)
 
 
 if __name__ == "__main__":
     os.umask(0o077)
     try:
         # Treat page, path and graph content as data, never as terminal instructions.
-        print(json.dumps(cli(), ensure_ascii=True))
+        print(encode(cli()))
+    except ZoneInfoNotFoundError:
+        print(encode({"status": "unavailable", "reason": "Missing Europe/Berlin tzdata."}),
+              file=sys.stderr)
+        sys.exit(2)
     except (OSError, sqlite3.Error, HTTPException, ValueError, KeyError, TypeError,
             AttributeError, RecursionError, OverflowError) as error:
         print(json.dumps({"status": "unavailable", "reason": type(error).__name__,

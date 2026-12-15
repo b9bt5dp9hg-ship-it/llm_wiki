@@ -4,6 +4,9 @@ from hashlib import sha256
 import os
 from pathlib import Path
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from threading import Barrier
 import unittest
 from unittest.mock import patch
 
@@ -168,6 +171,143 @@ class CacheTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.cache.batch(invalid)
 
+    def test_stats_split_page_and_batch_denominators(self):
+        self.cache.put(PAGE, "2:2", [SOURCE])
+        one = self.cache.get(PAGE)
+        mixed = self.cache.batch([PAGE, "wiki/missing.md"], compact=True)
+        self.source.unlink()
+        stale = self.cache.batch([PAGE], compact=True)[0]
+        stats = self.cache.stats(days=1)["totals"]
+        self.assertEqual(stats["wiki"], dict(pages=4, hit=2, miss=1, stale=1, expired=0, hit_pct=50.0))
+        self.assertEqual(stats["calls"], dict(total=3, full=1, partial=1, none=1, full_pct=33.3))
+        self.assertEqual(stats["output_chars"], sum(len(json.dumps(x)) + 1 for x in (one, mixed, stale)))
+        self.assertEqual(stats["full_hits"]["markdown_chars"], len(self.page.read_text()))
+        self.assertEqual(stats["full_hits"]["json_chars"], len(json.dumps(one)) + 1)
+        self.assertLess(stats["full_hits"]["difference_chars"], 0)
+        self.assertEqual(stats["brief"]["calls"], 2)
+        self.assertEqual(stats["brief"]["difference_chars"],
+                         len(json.dumps(one)) - len(json.dumps(mixed[0])))
+
+    def test_unicode_and_batch_framing_are_counted(self):
+        self.page.write_bytes("größe ⚽\r\nä".encode())
+        second = "wiki/other.md"
+        (self.root / second).write_text("日記")
+        for page in [PAGE, second]:
+            self.cache.put(page, "1:1", [])
+        rows = self.cache.batch([PAGE, second], compact=True)
+        stats = self.cache.stats(days=1)["totals"]
+        self.assertEqual(stats["output_chars"], len(json.dumps(rows, ensure_ascii=True) + "\n"))
+        self.assertEqual(stats["full_hits"]["markdown_chars"], len("größe ⚽\r\nä日記"))
+        self.assertEqual(stats["calls"]["total"], 1)
+        self.assertEqual(stats["wiki"]["pages"], 2)
+
+    def test_previous_counters_have_no_invented_timestamp(self):
+        with self.cache.db:
+            self.cache.db.execute("INSERT INTO counters VALUES (?, 'wiki', 'hit', 8)",
+                                  (self.cache.namespace,))
+        self.assertEqual(self.cache.stats()["wiki"], {"hit": 8})
+        report = self.cache.stats(days=7, daily=True)
+        self.assertIsNone(report["totals"]["wiki"]["hit_pct"])
+        self.assertIsNone(report["totals"]["calls"]["full_pct"])
+        self.assertFalse(report["daily"])
+        for n in (0, -1, 367):
+            with self.assertRaises(ValueError):
+                self.cache.stats(days=n)
+
+    def test_berlin_day_boundary_and_expiry(self):
+        def instant(iso):
+            return patch("wiki_cache.time.time", return_value=datetime.fromisoformat(iso).timestamp())
+        with instant("2026-07-04T20:00:00+00:00"):
+            self.cache.put(PAGE, "2:2", [], days=1)
+        with instant("2026-07-05T21:59:59+00:00"):
+            self.cache.get(PAGE)
+        with instant("2026-07-05T22:00:00+00:00"):
+            self.cache.get("wiki/nothing.md")
+            self.assertEqual(self.cache.stats(days=1)["totals"]["wiki"]["expired"], 0)
+            report = self.cache.stats(days=2, daily=True)
+            self.assertEqual(list(report["daily"]), ["2026-07-05", "2026-07-06"])
+            self.assertEqual(report["totals"]["wiki"]["expired"], 1)
+
+    def test_anonymous_aggregates_and_no_count_mode(self):
+        self.cache.put(PAGE, "2:2", [SOURCE])
+        self.assertEqual(self.cache.batch([PAGE], count=False)[0]["status"], "hit")
+        self.assertFalse(self.cache.stats()["wiki"])
+        self.assertEqual(self.cache.stats(days=7)["totals"]["calls"]["total"], 0)
+        self.cache.get(PAGE)
+        self.scoped().get(PAGE)
+        self.assertEqual(self.cache.stats(days=1)["totals"]["wiki"]["pages"], 1)
+        combined = self.cache.stats(days=1, all_scopes=True)
+        self.assertEqual(combined["totals"]["wiki"]["pages"], 2)
+        stored = str(self.cache.db.execute("SELECT * FROM daily").fetchall())
+        for item in (PAGE, SOURCE, "Verified", "Example", str(self.root)):
+            self.assertNotIn(item, stored + str(combined))
+
+    def test_parallel_readers_do_not_lose_counts(self):
+        self.cache.put(PAGE, "2:2", [])
+        barrier = Barrier(4)
+        def read():
+            cache = wc.Cache(self.project, self.state)
+            try:
+                barrier.wait(timeout=5)
+                for _ in range(3):
+                    cache.get(PAGE)
+            finally:
+                cache.close()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(lambda _: read(), range(4)))
+        self.assertEqual(self.cache.stats(days=1)["totals"]["calls"]["full"], 12)
+        self.assertEqual(self.cache.stats()["wiki"], {"hit": 12})
+
+    def test_missing_timezone_does_not_prevent_lookup_or_invent_utc_day(self):
+        self.cache.put(PAGE, "2:2", [])
+        from zoneinfo import ZoneInfoNotFoundError
+        with patch("wiki_cache.ZoneInfo", side_effect=ZoneInfoNotFoundError), \
+                patch("wiki_cache.sys.stderr") as warning:
+            self.assertEqual(self.cache.get(PAGE)["status"], "hit")
+            self.assertIn("tzdata", str(warning.write.call_args_list))
+            self.assertEqual(self.cache.stats()["wiki"], {"hit": 1})
+        self.assertEqual(self.cache.stats(days=1)["totals"]["calls"]["total"], 0)
+
+    def test_already_stale_result_lists_other_concurrently_replaced_sources(self):
+        self.cache.put(PAGE, "2:2", [SOURCE])
+        self.source.write_text("changed")
+        read = wc.read_file
+
+        def replace_early_file(root, name, *args, **kwargs):
+            if name == SOURCE:
+                self.page.write_text("replaced too")
+            return read(root, name, *args, **kwargs)
+
+        with patch("wiki_cache.read_file", side_effect=replace_early_file):
+            row = self.cache.get(PAGE)
+        self.assertEqual(row["status"], "stale")
+        self.assertCountEqual(row["changed"], [PAGE, SOURCE])
+
+    def test_batch_revalidates_earlier_page_at_the_end(self):
+        self.cache.put(PAGE, "2:2", [])
+        other = "wiki/other.md"
+        (self.root / other).write_text("ok")
+        self.cache.put(other, "1:1", [])
+        read = wc.read_file
+        def change_during_second(root, name, *args, **kwargs):
+            if name == other:
+                self.page.write_text("changed")
+            return read(root, name, *args, **kwargs)
+        with patch("wiki_cache.read_file", side_effect=change_during_second):
+            first, second = self.cache.batch([PAGE, other])
+        self.assertEqual(first["status"], "stale")
+        self.assertNotIn("excerpt", first)
+        self.assertEqual(second["status"], "hit")
+
+    def test_cli_all_has_no_project_or_profile_and_no_raw_data(self):
+        self.cache.get(PAGE)
+        with patch("wiki_cache.registry", return_value=[self.project]), \
+                patch("wiki_cache.Cache", return_value=self.cache), \
+                patch("sys.argv", ["wiki-cache", "stats", "--all", "--days", "7", "--daily"]):
+            report = wc.cli()
+        self.assertEqual(report["totals"]["wiki"]["miss"], 1)
+        self.assertNotIn(PAGE, str(report))
+
     def test_prevent_overwriting_a_different_selection_or_dropping_evidence(self):
         self.cache.put(PAGE, "2:2", [SOURCE])
         for lines, sources in [("2:2", []), ("3:3", [SOURCE])]:
@@ -295,6 +435,10 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(fresh["status"], "refreshed")
         self.assertFalse(fresh["edges"])
         self.assertEqual(scoped.stats()["graph"], {"miss": 1, "hit": 1, "refreshed": 1})
+        scoped.graph("m", count=False)
+        totals = scoped.stats(days=1)["totals"]
+        self.assertEqual(totals["graph"], {"miss": 1, "hit": 1, "refreshed": 1})
+        self.assertEqual(totals["wiki"]["pages"], 0)
         graph.unlink()
         with self.assertRaises(OSError):
             scoped.graph("m")
