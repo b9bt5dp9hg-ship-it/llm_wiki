@@ -1,4 +1,5 @@
 import { useContext, useEffect, useMemo, useRef, useState } from "react"
+import { invoke } from "@tauri-apps/api/core"
 import { ArrowUpRight, BookOpen, ClipboardList, Inbox, LibraryBig, Plus } from "lucide-react"
 import { messages } from "@/components/inbox/inbox-labels"
 import { Button } from "@/components/ui/button"
@@ -19,10 +20,34 @@ export function WorkspaceHome() {
   const desk = useContext(WorkspaceContext)
   const index = useWikiStore(s => s.projectPathIndex)
   const setView = useWikiStore(s => s.setActiveView)
-  const open = useWikiStore(s => s.openPathInPreview)
   const pending = useReviewStore(s => s.items.filter(item => !item.resolved).length)
   const project = desk?.project
   const files = useMemo(() => project && deskFiles(project, index), [project, index])
+  const [unavailable, setUnavailable] = useState(false)
+  const navigation = useRef(0)
+  useEffect(() => {
+    setUnavailable(false)
+    return () => { navigation.current++ }
+  }, [project, desk?.state.active])
+
+  async function open(path: string) {
+    const target = files?.get(path)
+    if (!project || !target) return
+    const request = ++navigation.current
+    setUnavailable(false)
+    try {
+      await invoke("verify_workspace_file", {
+        projectId: project.id, projectPath: project.path, relativePath: path,
+      })
+      const current = useWikiStore.getState()
+      if (request !== navigation.current || current.project !== project ||
+        current.activeView !== "wiki" || current.selectedFile) return
+      if (!current.projectPathIndex.byPath.has(target)) return setUnavailable(true)
+      current.openPathInPreview(target)
+    } catch {
+      if (request === navigation.current) setUnavailable(true)
+    }
+  }
   const [creating, setCreating] = useState(false)
   const selectedFolder = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -79,12 +104,15 @@ export function WorkspaceHome() {
             {shortcuts.map(([path, label]) => {
               const target = files.get(path)
               return target && <button key={path} type="button" className="flex items-center gap-1.5 hover:underline"
-                onClick={() => open(target)} title={path}>
+                onClick={() => void open(path)} title={path}>
                 <BookOpen className="size-3.5 text-muted-foreground" />{t[label]}<ArrowUpRight className="size-3 opacity-60" />
               </button>
             })}
           </div>
         </header>
+        {unavailable && <p role="alert" className="sticky top-0 z-10 rounded-lg border bg-background p-3 text-sm text-destructive">
+          {t.unavailable}
+        </p>}
 
         <div className="grid min-w-0 overflow-hidden rounded-xl border @2xl:grid-cols-[minmax(11rem,28%)_minmax(0,1fr)]">
           <aside className="min-w-0 border-b bg-muted/40 p-3 @2xl:border-r @2xl:border-b-0">
@@ -112,10 +140,10 @@ export function WorkspaceHome() {
               })}
             </div>
           </aside>
-          <FolderPanel key={state.active} files={files} />
+          <FolderPanel key={state.active} files={files} open={open} />
         </div>
 
-        <FileFinder files={files} />
+        <FileFinder files={files} open={open} />
         <p className="pb-2 text-xs text-muted-foreground">{t.local}</p>
       </div>
     </section>

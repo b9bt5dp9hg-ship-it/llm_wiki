@@ -478,9 +478,11 @@ Use **Switch Project** to search the local registry by name or path. The star ke
 
 Open the **Wiki** view with no file selected to see **Workspace** (German **Arbeitsplatz**). Use the plus button to create a working folder for a case, research question or release. Bookmark files in the inbox, preview or workspace. The active folder holds your checklist, next step and optional follow-up date. Dates are manual visual cues. They do not trigger notifications.
 
-**Find in project** uses the existing file index. Search by file name, path, reference such as `24/26` or issue such as `#143`. Select **Save search** to recall one query and category per folder. An unavailable file stays listed until removed and cannot be opened from the workspace. A check mark records your own progress. It does not certify the file or its contents.
+**Find in project** uses the existing file index. Search by file name, path, reference such as `24/26` or issue such as `#143`. Select **Save search** to recall one query and category per folder. For example, collect a PDF from the inbox, its source page and a synthesis in the same folder. Use the folder button in the preview to return to the checklist.
 
-**Copy handoff** puts the folder name, note, date, manual check marks and relative file paths on the clipboard. Review the text before sharing. Folder data and favorites use local webview storage on this device. Folders are bound to both project ID and directory, so moving a project or clearing app storage can hide or remove them. Keep permanent records in wiki pages. Removing a working folder leaves source files and pages intact.
+The workspace checks the project and the selected file on disk before opening it. Missing files and symbolic links stay closed. An unavailable reference stays on the checklist until removed. A check mark records your own progress. It does not certify the file or its contents.
+
+**Copy handoff** puts the folder name, note, date, manual check marks and relative file paths on the clipboard. Review the text before sharing. Favorites, notes, saved searches and references use local webview storage without additional encryption. Folders are bound to both project ID and directory, so moving a project or clearing app storage can hide or remove them. Keep permanent records in wiki pages. Removing a working folder leaves source files and pages intact.
 
 ### Project inbox and local source API
 

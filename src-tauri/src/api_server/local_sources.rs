@@ -508,6 +508,53 @@ fn headers(root: &Path) -> Result<Vec<SourceHeader>, &'static str> {
     Ok(rows)
 }
 
+// The general file tree can contain symbolic links. Before navigating from a
+// saved reference, check the project marker and each component on disk again.
+fn check_workspace_file(root: &Path, id: &str, rel: &str) -> Result<(), &'static str> {
+    check_project(root, id, Action::Open)?;
+    if rel.split('/').any(|part| part.starts_with('.')) {
+        return Err(INVALID_PATH);
+    }
+    let extension = rel.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+    let allowed = (rel.starts_with("wiki/") && extension.as_deref() == Some("md"))
+        || (rel.starts_with("raw/sources/")
+            && matches!(
+                extension.as_deref(),
+                Some(
+                    "pdf" | "md" | "txt" | "doc" | "docx" | "xls" | "xlsx" | "odt" | "rtf"
+                        | "eml" | "png" | "jpg" | "jpeg" | "webp"
+                )
+            ));
+    if !allowed || !confined_file(root, rel)? {
+        return Err(INVALID_PATH);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn verify_workspace_file(
+    app: AppHandle,
+    webview: Webview,
+    project_id: String,
+    project_path: String,
+    relative_path: String,
+) -> Result<(), &'static str> {
+    if webview.label() != "main" {
+        return Err("Invalid sender");
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        // A copied project can share its original's UUID. Never redirect a
+        // click to another directory merely because the IDs match.
+        let project = load_projects(&app)
+            .into_iter()
+            .find(|p| p.id == project_id && Path::new(&p.path) == Path::new(&project_path))
+            .ok_or(UNAVAILABLE)?;
+        check_workspace_file(Path::new(&project.path), &project.id, &relative_path)
+    })
+    .await
+    .map_err(|_| INVALID_PATH)?
+}
+
 #[tauri::command]
 pub(crate) async fn list_local_source_documents(
     app: AppHandle,

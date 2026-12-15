@@ -4,20 +4,21 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { fileKind, fileKinds, findFiles, updateFolder, type DeskFiles } from "@/lib/workspace"
 import { getFileName } from "@/lib/path-utils"
-import { useWikiStore } from "@/stores/wiki-store"
 import { FolderBookmark, WorkspaceContext } from "./workspace-context"
 import { deskLabels } from "./workspace-labels"
 
+export type WorkspaceFiles = { files: DeskFiles; open: (path: string) => void }
+
 interface RowProps {
   path: string
-  target?: string
+  available: boolean
+  open: (path: string) => void
   done?: boolean
   onCheck?: () => void
 }
 
-export function FileRow({ path, target, done, onCheck }: RowProps) {
+export function FileRow({ path, available, open, done, onCheck }: RowProps) {
   const { language } = useContext(WorkspaceContext)!
-  const open = useWikiStore(s => s.openPathInPreview)
   const t = deskLabels[language]
   const kind = fileKind(path)
   const name = getFileName(path)
@@ -29,10 +30,10 @@ export function FileRow({ path, target, done, onCheck }: RowProps) {
           aria-label={t.check + " · " + name} onChange={onCheck} />
       ) : <Icon className="size-4 shrink-0 text-muted-foreground" />}
       <button type="button" className="min-w-0 flex-1 rounded-md px-1.5 py-1 text-left enabled:hover:bg-muted"
-        disabled={!target} onClick={() => target && open(target)} title={path}>
+        disabled={!available} onClick={() => open(path)} title={path}>
         <span className="block truncate text-sm font-medium">{name}</span>
         <span className="block truncate text-xs text-muted-foreground">
-          {!target && <span className="text-amber-800 dark:text-amber-300">{t.missing} · </span>}
+          {!available && <span className="text-amber-800 dark:text-amber-300">{t.missing} · </span>}
           {t.kinds[kind]} · {path.slice(0, -name.length - 1)}
         </span>
       </button>
@@ -41,7 +42,7 @@ export function FileRow({ path, target, done, onCheck }: RowProps) {
   )
 }
 
-export function FileFinder({ files }: { files: DeskFiles }) {
+export function FileFinder({ files, open }: WorkspaceFiles) {
   const { language, finder, setFinder, state, save } = useContext(WorkspaceContext)!
   const t = deskLabels[language]
   const { query, kind, limit, browse } = finder
@@ -85,7 +86,7 @@ export function FileFinder({ files }: { files: DeskFiles }) {
       {matches && <div aria-busy={deferred !== query}>
         {!matches.length ? <p className="text-sm text-muted-foreground">{t.none}</p> :
           <ul className="divide-y border-y">
-            {matches.slice(0, limit).map(path => <FileRow key={path} path={path} target={files.get(path)} />)}
+            {matches.slice(0, limit).map(path => <FileRow key={path} path={path} available open={open} />)}
           </ul>}
         {matches.length > limit && <Button variant="outline" className="mt-3" size="sm"
           onClick={() => setFinder({ ...finder, limit: limit + 30 })}>{t.more}</Button>}

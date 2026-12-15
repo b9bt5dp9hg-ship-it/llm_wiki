@@ -2,6 +2,38 @@ use super::*;
 use std::fs;
 
 #[test]
+fn workspace_preview_requires_a_current_regular_project_file() {
+    let root = super::super::tests::test_project_dir();
+    fs::create_dir_all(root.join(".llm-wiki")).unwrap();
+    fs::write(root.join(".llm-wiki/project.json"), r#"{"id":"demo"}"#).unwrap();
+    fs::create_dir_all(root.join("raw/sources/inbox")).unwrap();
+    fs::write(root.join("wiki/index.md"), "Example").unwrap();
+    fs::write(root.join("raw/sources/inbox/letter.PDF"), "Example").unwrap();
+    fs::write(root.join("wiki/.private.md"), "Example").unwrap();
+    fs::write(root.join("raw/sources/inbox/key.pem"), "Example").unwrap();
+    fs::write(root.join("outside.md"), "Example").unwrap();
+    let allowed = |path| check_workspace_file(&root, "demo", path).is_ok();
+    assert!(allowed("wiki/index.md"));
+    assert!(allowed("raw/sources/inbox/letter.PDF"));
+    assert!(!allowed("wiki/missing.md"));
+    assert!(!allowed("wiki/../outside.md"));
+    assert!(!allowed("outside.md"));
+    assert!(!allowed("wiki/.private.md"));
+    assert!(!allowed("raw/sources/inbox"));
+    assert!(!allowed("raw/sources/inbox/key.pem"));
+    assert!(check_workspace_file(&root, "copy", "wiki/index.md").is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(root.join("outside.md"), root.join("wiki/alias.md")).unwrap();
+        symlink(&root, root.join("raw/sources/link")).unwrap();
+        assert!(!allowed("wiki/alias.md"));
+        assert!(!allowed("raw/sources/link/outside.md"));
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn enqueue_requires_a_matching_project_marker() {
     let root = super::super::tests::test_project_dir();
     assert!(check_project(&root, "p", Action::Status).is_ok());

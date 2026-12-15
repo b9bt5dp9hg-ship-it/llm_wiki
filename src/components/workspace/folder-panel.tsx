@@ -2,11 +2,11 @@ import { useContext, useEffect, useState } from "react"
 import { Check, Copy, Pencil, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { changeFolderName, folderHandoff, removeFolder, updateFolder, type DeskFiles } from "@/lib/workspace"
+import { changeFolderName, folderHandoff, removeFolder, updateFolder } from "@/lib/workspace"
 import { useAppDialog } from "@/stores/app-dialog-store"
 import { WorkspaceContext } from "./workspace-context"
 import { deskLabels } from "./workspace-labels"
-import { FileRow } from "./file-finder"
+import { FileRow, type WorkspaceFiles } from "./file-finder"
 
 export function FolderNameForm({ create, onClose }: { create: boolean; onClose: () => void }) {
   const { language, state, save } = useContext(WorkspaceContext)!
@@ -32,7 +32,7 @@ export function FolderNameForm({ create, onClose }: { create: boolean; onClose: 
   )
 }
 
-export function FolderPanel({ files }: { files: DeskFiles }) {
+export function FolderPanel({ files, open }: WorkspaceFiles) {
   const { language, state, save } = useContext(WorkspaceContext)!
   const dialog = useAppDialog()
   const t = deskLabels[language]
@@ -101,7 +101,7 @@ export function FolderPanel({ files }: { files: DeskFiles }) {
           </div>
           <ul className="max-h-80 divide-y overflow-y-auto">
             {folder.items.map(item => (
-              <FileRow key={item.path} path={item.path} target={files.get(item.path)} done={item.done} onCheck={() => {
+              <FileRow key={item.path} path={item.path} available={files.has(item.path)} open={open} done={item.done} onCheck={() => {
                 const items = folder.items.map(other => other === item ? { ...other, done: !other.done } : other)
                 save(updateFolder(state, { items }))
               }} />
