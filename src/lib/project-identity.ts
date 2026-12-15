@@ -177,14 +177,17 @@ async function getStore() {
   return load(STORE_NAME, { autoSave: true, defaults: {} })
 }
 
-export async function loadRegistry(): Promise<ProjectRegistry> {
-  try {
-    const store = await getStore()
-    const registry = await store.get<ProjectRegistry>(REGISTRY_KEY)
-    return registry ?? {}
-  } catch {
-    return {}
+export async function readProjectRegistry(): Promise<ProjectRegistry> {
+  const store = await getStore()
+  const registry = await store.get<ProjectRegistry>(REGISTRY_KEY)
+  if (registry != null && (Array.isArray(registry) || typeof registry !== "object")) {
+    throw new Error("Invalid project registry")
   }
+  return registry ?? {}
+}
+
+export async function loadRegistry(): Promise<ProjectRegistry> {
+  return readProjectRegistry().catch(() => ({}))
 }
 
 async function saveRegistry(registry: ProjectRegistry): Promise<void> {

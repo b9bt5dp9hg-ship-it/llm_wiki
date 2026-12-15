@@ -16,7 +16,7 @@ export interface InboxDocument extends DocumentFile {
   pageTitles: string[]
 }
 export type InboxRow = InboxDocument & { status: ReturnType<typeof sourceStatus>["status"] | "unverified" }
-export type InboxFilter = "today" | "week" | "review" | "all"
+export type InboxFilter = "today" | "week" | "month" | "review" | "all"
 export const inboxKey = (projectId: string) => "source-inbox:folder:" + projectId
 
 function displayFile(doc: DocumentFile) {
@@ -109,13 +109,14 @@ export function inboxFolders(documents: InboxDocument[]): string[] {
 }
 
 export function filterInbox(rows: InboxRow[], folder: string, search: string, filter: InboxFilter, now: Date) {
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (filter === "week" ? 6 : 0))
+  const days = filter === "month" ? 30 : filter === "week" ? 7 : filter === "today" ? 1 : 0
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days + 1)
   const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
   const words = search.trim().toLowerCase().normalize().split(/\s+/).filter(Boolean)
   return rows.filter((row) => {
     if (folder && row.folder !== folder && !row.folder.startsWith(folder + "/")) return false
     if (filter === "review" && !["ambiguous", "missing", "failed", "cancelled"].includes(row.status)) return false
-    if ((filter === "today" || filter === "week") && (row.addedAt < +start || row.addedAt >= +end)) return false
+    if (days && !(row.addedAt >= +start && row.addedAt < +end)) return false
     if (!words.length) return true
     const text = [row.path, row.title, ...row.pageTitles].join(" ").toLowerCase().normalize()
     return words.every((word) => text.includes(word))

@@ -1,0 +1,85 @@
+import { describe, expect, it } from "vitest"
+import { buildProjectPathIndexFromTree } from "./wiki-page-resolver"
+import {
+  changeFolderName, createWorkspace, deskFiles, fileKind, findFiles, folderHandoff, localDate,
+  parseWorkspace, removeFolder, toggleFile, workspaceKey, workspacePath,
+} from "./workspace"
+
+const project = { path: "/desk", name: "Example", id: "example" }
+const paper = "raw/sources/Letters/Plan 42-26.pdf"
+const page = "wiki/synthesis/plan-42-26.md"
+const index = buildProjectPathIndexFromTree([paper, page, "wiki/index.md", "wiki/log.md", "wiki/.private/key.md",
+  "raw/sources/.config/settings.md", "wiki/notes.md.bak", "raw/sources/key.pem"].map(path => ({
+    path: project.path + "/" + path, name: path.split("/").pop()!, is_dir: false,
+  })).concat([{ path: "/other/wiki/info.md", name: "info.md", is_dir: false },
+    { path: "/desk/wiki/empty.md", name: "empty.md", is_dir: true }]))
+
+describe("local workspace", () => {
+  it("keeps references inside the same project and resolves only indexed files", () => {
+    const files = deskFiles(project, index)
+    expect([...files.keys()].sort()).toEqual([paper, page, "wiki/index.md", "wiki/log.md"].sort())
+    expect(files.get(page)).toBe("/desk/" + page)
+    expect(workspacePath(project, "/desk/" + page)).toBe(page)
+    expect(workspacePath({ ...project, path: "D:\\Desk" }, "d:\\desk\\wiki\\new.md")).toBe("wiki/new.md")
+    for (const path of ["/desk2/" + page, "/tmp/" + page, "/desk/wiki/../outside.md", "wiki/./a.md",
+      "raw/sources/../../outside.pdf", "wiki/wrong\npath.md", "https://example.com/wiki/doc.md", "raw/sources/.key.pdf"]) {
+      expect(workspacePath(project, path)).toBeNull()
+    }
+    expect(workspaceKey(project)).not.toBe(workspaceKey({ ...project, id: "copy" }))
+    expect(workspaceKey(project)).not.toBe(workspaceKey({ ...project, path: "/copy" }))
+  })
+
+  it("finds file numbers across punctuation and separates originals from summaries, decisions and research", () => {
+    const files = deskFiles(project, index)
+    expect(findFiles(files, "Plan 42/26", "all").sort()).toEqual([page, paper].sort())
+    expect(findFiles(files, "42 26", "original")).toEqual([paper])
+    expect(fileKind("wiki/sources/letter.md")).toBe("source")
+    expect(fileKind(page)).toBe("synthesis")
+    expect(fileKind("wiki/queries/research-test.md")).toBe("research")
+    expect(fileKind("wiki/codex-worklog.md")).toBe("journal")
+  })
+
+  it("retains the active folder and its checklist across reloads, renames and removal", () => {
+    const initial = createWorkspace("Reading")
+    const second = changeFolderName(initial, "  Work  ", true)!
+    expect(second.active).toBe(1)
+    expect(changeFolderName(second, "reading", true)).toBeNull()
+    expect(changeFolderName(second, "  ", false)).toBeNull()
+    const saved = toggleFile(toggleFile(second.folders[1], paper), page)
+    expect(toggleFile(saved, page).items.map(item => item.path)).toEqual([paper])
+    saved.items[1].done = true
+    saved.next = "Compare with the release notes"
+    saved.date = "2026-03-29"
+    const state = parseWorkspace(JSON.parse(JSON.stringify({ ...second, folders: [initial.folders[0], saved] })))
+    const renamed = changeFolderName(state, "Release", false)!
+    expect(renamed.folders[1]).toEqual({ ...saved, name: "Release" })
+    expect(removeFolder(renamed)).toEqual(initial)
+    expect(removeFolder(initial)).toEqual(initial)
+  })
+
+  it("preserves readable values and rejects malformed storage instead of silently overwriting it", () => {
+    const base = createWorkspace("List")
+    const folder = base.folders[0]
+    for (const data of [null, {}, { ...base, active: 3 }, { ...base, folders: [] },
+      { ...base, folders: [folder, folder] }, { ...base, folders: [{ ...folder, date: "2026-02-31" }] },
+      { ...base, folders: [{ ...folder, items: [{ path: "/desk/" + page, done: true }] }] },
+      { ...base, folders: [{ ...folder, items: [{ path: paper, done: "no" }] }] },
+    ]) expect(() => parseWorkspace(data)).toThrow()
+    expect(() => toggleFile(folder, "wiki/../other.md")).toThrow()
+  })
+
+  it("exports only relative references, manual status and next action, explicitly marking unresolved files", () => {
+    const folder = toggleFile(toggleFile(createWorkspace("Project A").folders[0], page), "wiki/missing.md")
+    folder.items[0].done = true
+    folder.date = "2026-12-19"
+    folder.next = "Check scan"
+    const handoff = folderHandoff(folder, deskFiles(project, index), "de")
+    expect(handoff).toContain("[x] " + page)
+    expect(handoff).toContain("[ ] wiki/missing.md")
+    expect(handoff).toContain("nicht im Index")
+    expect(handoff).toContain("2026-12-19")
+    expect(handoff).toContain("Check scan")
+    expect(handoff).not.toContain("/desk")
+    expect(localDate(new Date(2026, 2, 29, 0, 5))).toBe("2026-03-29")
+  })
+})

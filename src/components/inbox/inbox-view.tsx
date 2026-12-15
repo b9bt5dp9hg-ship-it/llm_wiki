@@ -18,7 +18,7 @@ export function InboxView() {
   return project && <ProjectInbox key={project.id + project.path} project={project} />
 }
 
-const filters: InboxFilter[] = ["today", "week", "review", "all"]
+const filters: InboxFilter[] = ["today", "week", "month", "review", "all"]
 const increment = 40
 
 function ProjectInbox({ project }: { project: WikiProject }) {

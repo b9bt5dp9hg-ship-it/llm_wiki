@@ -15,6 +15,12 @@ const rows = snapshotInbox(project, docs, [
 ], {})
 
 describe("project document inbox", () => {
+  it("covers the last 30 local calendar days including today and excludes tomorrow", () => {
+    const dates = [file("first", 2), file("old", 1), file("future", 32), file("last", 31)]
+    const all = makeInbox(snapshotInbox(project, dates, [], {}), [], false)
+    expect(filterInbox(all, "", "", "month", now).map(r => r.title)).toEqual(["last", "first"])
+  })
+
   it("uses local calendar days, newest first, with an inclusive seven-day window", () => {
     const all = makeInbox(rows, [], false)
     expect(filterInbox(all, "", "", "today", now).map(r => r.title)).toEqual(["two"])
