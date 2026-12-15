@@ -3,7 +3,7 @@ import type { ProjectRegistryEntry } from "./project-identity"
 import { isAbsolutePath, normalizePath } from "./path-utils"
 
 export type ProjectFilter = "recent" | "favorites" | "all"
-type CatalogEntry = { project: WikiProject; recent: boolean }
+type CatalogEntry = { project: WikiProject; recentPaths: string[] }
 
 export function recentProjectPathKey(path: string): string {
   const normalized = normalizePath(path).replace(/\/+$/, "") || "/"
@@ -18,9 +18,31 @@ function validProject(p: WikiProject) {
     && !/[\x00-\x1f]/.test(p.path) && !normalizePath(p.path).split("/").includes("..")
 }
 
-// The ten-entry watcher/clipper history stays separate from the complete registry.
-// A moved project keeps its stable ID. A reused path belongs to its latest registration.
-export function projectCatalog(recent: WikiProject[], registry: ProjectRegistryEntry[]): CatalogEntry[] {
+export function favoriteKey(project: WikiProject) {
+  return JSON.stringify([project.id, recentProjectPathKey(project.path)])
+}
+
+// Only ambiguous history entries need a directory existence check. A failed
+// probe must not hide a potentially live copy, e.g. on a disconnected drive.
+export async function missingHistoryPaths(
+  recent: WikiProject[], registry: ProjectRegistryEntry[], exists: (path: string) => Promise<boolean>,
+) {
+  const paths = new Map(registry.filter(validProject).map(p => [p.id, recentProjectPathKey(p.path)]))
+  const missing = new Set<string>()
+  await Promise.all(recent.filter(validProject).map(async p => {
+    const registered = paths.get(p.id)
+    if (!registered || registered === recentProjectPathKey(p.path)) return
+    try {
+      if (await exists(p.path) === false) missing.add(p.path)
+    } catch { /* An unknown path is still selectable. */ }
+  }))
+  return missing
+}
+
+// The watcher/clipper history stays separate from the complete registry.
+export function projectCatalog(
+  recent: WikiProject[], registry: ProjectRegistryEntry[], missing: ReadonlySet<string> = new Set(),
+): CatalogEntry[] {
   const known = new Map<string, WikiProject>()
   const byPath = new Map<string, WikiProject>()
   for (const project of registry.filter(validProject).sort((a, b) => b.lastOpened - a.lastOpened)) {
@@ -32,14 +54,17 @@ export function projectCatalog(recent: WikiProject[], registry: ProjectRegistryE
   }
 
   const entries = new Map<string, CatalogEntry>()
-  function add(project: WikiProject, recent: boolean) {
+  function add(project: WikiProject, historyPath?: string) {
     const key = recentProjectPathKey(project.path)
-    if (!entries.has(key)) entries.set(key, { project, recent })
+    const row = entries.get(key) ?? { project, recentPaths: [] as string[] }
+    if (historyPath) row.recentPaths.push(historyPath)
+    entries.set(key, row)
   }
   for (const p of recent.filter(validProject)) {
-    add(known.get(p.id) ?? byPath.get(recentProjectPathKey(p.path)) ?? p, true)
+    const moved = missing.has(p.path) ? known.get(p.id) : undefined
+    add(moved ?? byPath.get(recentProjectPathKey(p.path)) ?? p, p.path)
   }
-  for (const project of known.values()) add(project, false)
+  for (const project of known.values()) add(project)
   return [...entries.values()]
 }
 
@@ -52,9 +77,9 @@ export function filterProjects(
   catalog: CatalogEntry[], filter: ProjectFilter, query: string, favorites: string[],
 ): WikiProject[] {
   const terms = searchTerms(query)
-  return catalog.filter(({ project, recent }) => {
-    if (filter === "recent" && !recent) return false
-    if (filter === "favorites" && !favorites.includes(project.id)) return false
+  return catalog.filter(({ project, recentPaths }) => {
+    if (filter === "recent" && !recentPaths.length) return false
+    if (filter === "favorites" && !favorites.includes(favoriteKey(project))) return false
     const text = searchTerms(project.name + " " + project.path).join(" ")
     return terms.every(term => text.includes(term))
   }).map(entry => entry.project)

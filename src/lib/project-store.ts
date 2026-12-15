@@ -383,13 +383,13 @@ export async function loadScheduledImportConfig(projectPath: string): Promise<Sc
 }
 
 export async function removeFromRecentProjects(
-  path: string
+  path: string | readonly string[]
 ): Promise<void> {
+  const paths = new Set((typeof path === "string" ? [path] : path).map(recentProjectPathKey))
   const write = recentProjectsWrite.then(async () => {
     const store = await getStore()
     const existing = (await store.get<WikiProject[]>(RECENT_PROJECTS_KEY)) ?? []
-    const pathKey = recentProjectPathKey(path)
-    const updated = existing.filter((p) => recentProjectPathKey(p.path) !== pathKey)
+    const updated = existing.filter((p) => !paths.has(recentProjectPathKey(p.path)))
     await store.set(RECENT_PROJECTS_KEY, updated)
     // ALSO clear the last-project pointer if it points at the project
     // we just removed. Without this, App.tsx's startup auto-open
@@ -398,7 +398,7 @@ export async function removeFromRecentProjects(
     // making the delete look like it didn't take. Reported by user
     // as "deleted project comes back after restart."
     const last = await store.get<WikiProject>(LAST_PROJECT_KEY)
-    if (last && recentProjectPathKey(last.path) === pathKey) {
+    if (last && paths.has(recentProjectPathKey(last.path))) {
       await store.delete(LAST_PROJECT_KEY)
     }
     // Force-flush. autoSave is a 100ms debounce — removing a recent

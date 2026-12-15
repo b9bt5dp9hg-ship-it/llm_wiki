@@ -8,13 +8,15 @@ export function useLocalSetting<T>(key: string, initial: T, parse: (data: unknow
       const raw = localStorage.getItem(key)
       return { raw, value: raw === null ? initial : parse(JSON.parse(raw)), error: false }
     } catch {
-      return { raw: null, value: initial, error: true }
+      return { raw: undefined, value: initial, error: true }
     }
   })
 
   function save(value: T) {
     try {
-      if (snapshot.error || localStorage.getItem(key) !== snapshot.raw) throw new Error("Storage changed")
+      // Only a failed initial read is permanent. A quota error can be
+      // recovered by shortening a note or removing a reference.
+      if (snapshot.raw === undefined || localStorage.getItem(key) !== snapshot.raw) throw new Error("Storage changed")
       const raw = JSON.stringify(value)
       localStorage.setItem(key, raw)
       setSnapshot({ raw, value, error: false })

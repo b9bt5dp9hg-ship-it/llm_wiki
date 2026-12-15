@@ -8,7 +8,8 @@ import { useLocalSetting } from "@/components/workspace/use-local-setting"
 import { namedIconButtonProps, revealOnHoverOrFocusClass, selectRowProps } from "@/components/list-row-a11y"
 import { getRecentProjects, removeFromRecentProjects } from "@/lib/project-store"
 import { readProjectRegistry, type ProjectRegistryEntry } from "@/lib/project-identity"
-import { filterProjects, parseFavorites, projectCatalog, recentProjectPathKey, type ProjectFilter } from "@/lib/project-catalog"
+import { favoriteKey, filterProjects, missingHistoryPaths, parseFavorites, projectCatalog, type ProjectFilter } from "@/lib/project-catalog"
+import { fileExists } from "@/commands/fs"
 import type { WikiProject } from "@/types/wiki"
 import logo from "@/assets/logo.jpg"
 
@@ -23,6 +24,7 @@ export function WelcomeScreen({ onCreateProject, onOpenProject, onSelectProject 
   const de = inboxLanguage() === "de"
   const [recents, setRecents] = useState<WikiProject[]>([])
   const [registry, setRegistry] = useState<ProjectRegistryEntry[]>([])
+  const [missing, setMissing] = useState<Set<string>>(new Set())
   const [loadError, setLoadError] = useState(false)
   const [loading, setLoading] = useState(true)
   const [filter, setFilter] = useState<ProjectFilter>("recent")
@@ -43,11 +45,16 @@ export function WelcomeScreen({ onCreateProject, onOpenProject, onSelectProject 
       if (projects.status === "fulfilled") setRegistry(Object.values(projects.value))
       else setLoadError(true)
       setLoading(false)
+      if (projects.status === "fulfilled" && history.status === "fulfilled" && Array.isArray(history.value)) {
+        void missingHistoryPaths(history.value, Object.values(projects.value), fileExists).then(paths => {
+          if (current && paths.size) setMissing(paths)
+        })
+      }
     })
     return () => { current = false }
   }, [])
 
-  const catalog = useMemo(() => projectCatalog(recents, registry), [recents, registry])
+  const catalog = useMemo(() => projectCatalog(recents, registry, missing), [recents, registry, missing])
   const matches = filterProjects(catalog, filter, query, favorites.value)
   const labels = {
     recent: de ? "Zuletzt" : t("welcome.recentProjects"),
@@ -58,9 +65,9 @@ export function WelcomeScreen({ onCreateProject, onOpenProject, onSelectProject 
 
   async function handleRemoveRecent(project: WikiProject) {
     try {
-      // The registry can point at a new path while history still has the old one.
-      const original = recents.find(item => item.id === project.id)
-      await removeFromRecentProjects(original?.path ?? project.path)
+      const row = catalog.find(entry => entry.project === project)
+      if (!row?.recentPaths.length) return
+      await removeFromRecentProjects(row.recentPaths)
       setRecents(await getRecentProjects())
     } catch { setLoadError(true) }
   }
@@ -115,14 +122,15 @@ export function WelcomeScreen({ onCreateProject, onOpenProject, onSelectProject 
             {matches.length ? (
               <ul className="max-h-[50vh] divide-y overflow-y-auto rounded-xl border">
                 {matches.map(project => {
-                  const favorite = favorites.value.includes(project.id)
+                  const key = favoriteKey(project)
+                  const favorite = favorites.value.includes(key)
                   const star = favorite ? (de ? "Aus Favoriten entfernen" : "Unfavorite") : (de ? "Als Favorit merken" : "Favorite")
                   return (
-                    <li key={recentProjectPathKey(project.path)} className="group flex items-center gap-1 px-2 hover:bg-muted/50">
+                    <li key={key} className="group flex items-center gap-1 px-2 hover:bg-muted/50">
                       <Button size="icon-sm" variant="ghost" aria-pressed={favorite} title={star}
                         aria-label={star + " · " + project.name}
-                        onClick={() => favorites.save(favorite ? favorites.value.filter(id => id !== project.id)
-                          : [...favorites.value, project.id])}>
+                        onClick={() => favorites.save(favorite ? favorites.value.filter(id => id !== key)
+                          : [...favorites.value, key])}>
                         <Star className={favorite ? "fill-amber-400 text-amber-700 dark:text-amber-400" : "text-muted-foreground"} />
                       </Button>
                       <button {...selectRowProps(false)} onClick={() => onSelectProject(project)}

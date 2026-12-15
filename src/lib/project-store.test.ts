@@ -304,6 +304,16 @@ describe("removeFromRecentProjects durability", () => {
 })
 
 describe("recent-project addition serialization", () => {
+  it("removes all aliases of a moved row together, leaving same-ID copies untouched", async () => {
+    const old = { ...GONE, path: "/previous/location" }
+    const copy = { ...GONE, path: "/valid/copy" }
+    memory.set("recentProjects", [GONE, old, copy, KEEP])
+    memory.set("lastProject", old)
+    await removeFromRecentProjects([old.path, GONE.path])
+    expect(await getRecentProjects()).toEqual([copy, KEEP])
+    expect(memory.has("lastProject")).toBe(false)
+  })
+
   beforeEach(() => {
     memory.clear()
     save.mockClear()
