@@ -2,6 +2,99 @@ use super::*;
 use std::fs;
 
 #[test]
+fn desktop_preserves_non_http_ids_with_an_exact_marker() {
+    let root = super::super::tests::test_project_dir();
+    let path = root.to_str().unwrap();
+    let marker = root.join(".llm-wiki/project.json");
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    let id = "research.v1";
+    let registered = ProjectEntry {
+        id: id.into(),
+        name: "Example".into(),
+        path: path.into(),
+        current: false,
+    };
+    let select = |value| resolve_desktop_root(vec![registered.clone()], None, value, Some(path));
+    assert!(!valid_project_id(id));
+    fs::write(&marker, r#"{"id":"other"}"#).unwrap();
+    assert!(select(id).is_err());
+    fs::write(&marker, r#"{"id":"research.v1"}"#).unwrap();
+    assert_eq!(select(id).unwrap(), root);
+    assert!(select("research").is_err());
+    assert!(select("current").is_err());
+    assert!(select(path).is_err());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn desktop_sees_a_new_registration_even_when_an_older_alias_is_listed() {
+    let root = super::super::tests::test_project_dir();
+    let path = root.to_str().unwrap();
+    let marker = root.join(".llm-wiki/project.json");
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    fs::write(&marker, r#"{"id":"desktop"}"#).unwrap();
+    let mut state = json!({"projectRegistry":{"old":{"path":path}}});
+    let select = |snapshot: &Value| {
+        let projects = super::super::projects_from_state(Some(snapshot));
+        resolve_desktop_root(projects, Some(snapshot), "desktop", Some(path))
+    };
+    assert!(select(&state).is_err());
+    state["projectRegistry"]["desktop"] = json!({"path":path,"lastOpened":20});
+    assert_eq!(select(&state).unwrap(), root);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn desktop_can_use_a_registered_identity_hidden_by_a_legacy_alias() {
+    let root = super::super::tests::test_project_dir();
+    let path = root.to_str().unwrap();
+    let marker = root.join(".llm-wiki/project.json");
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    let state = json!({"projectRegistry": {
+        "p": {"id": "p", "path": path, "lastOpened": 20},
+        "old": {"id": "old", "path": path}
+    }});
+    let listed = ProjectEntry {
+        id: "old".into(),
+        name: "Example".into(),
+        path: path.into(),
+        current: true,
+    };
+    let select = |id, selected: Option<&str>| {
+        resolve_desktop_root(vec![listed.clone()], Some(&state), id, selected)
+    };
+    // A shadowed registration alone is insufficient without matching disk evidence.
+    assert!(select("p", Some(path)).is_err());
+    fs::write(&marker, r#"{"id":"other"}"#).unwrap();
+    assert!(select("p", Some(path)).is_err());
+    assert!(select("other", Some(path)).is_err());
+    fs::write(&marker, r#"{"id":"p"}"#).unwrap();
+    assert_eq!(select("p", Some(path)).unwrap(), root);
+    assert_eq!(select("p", None).unwrap(), root);
+    assert!(select("p", Some("/unregistered")).is_err());
+    assert!(select("old", None).is_err());
+    assert!(select("current", Some(path)).is_err());
+    assert!(select(path, Some(path)).is_err());
+    assert!(resolve_desktop_root(vec![listed.clone()], None, "p", Some(path)).is_err());
+    let other_path = json!({"projectRegistry":{"p":{"path":"/elsewhere"}}});
+    assert!(
+        resolve_desktop_root(vec![listed.clone()], Some(&other_path), "p", Some(path)).is_err()
+    );
+    let copy = ProjectEntry {
+        id: "p".into(),
+        path: "/copy".into(),
+        ..listed.clone()
+    };
+    let copies = vec![listed, copy];
+    assert!(resolve_desktop_root(copies.clone(), Some(&state), "p", None).is_err());
+    assert_eq!(
+        resolve_desktop_root(copies, Some(&state), "p", Some(path)).unwrap(),
+        root
+    );
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
 fn workspace_preview_requires_a_current_regular_project_file() {
     let root = super::super::tests::test_project_dir();
     fs::create_dir_all(root.join(".llm-wiki")).unwrap();
@@ -12,7 +105,7 @@ fn workspace_preview_requires_a_current_regular_project_file() {
     fs::write(root.join("wiki/.private.md"), "Example").unwrap();
     fs::write(root.join("raw/sources/inbox/key.pem"), "Example").unwrap();
     fs::write(root.join("outside.md"), "Example").unwrap();
-    let allowed = |path| check_workspace_file(&root, "demo", path).is_ok();
+    let allowed = |path| check_workspace_file(&root, path).is_ok();
     assert!(allowed("wiki/index.md"));
     assert!(allowed("raw/sources/inbox/letter.PDF"));
     assert!(!allowed("wiki/missing.md"));
@@ -21,7 +114,7 @@ fn workspace_preview_requires_a_current_regular_project_file() {
     assert!(!allowed("wiki/.private.md"));
     assert!(!allowed("raw/sources/inbox"));
     assert!(!allowed("raw/sources/inbox/key.pem"));
-    assert!(check_workspace_file(&root, "copy", "wiki/index.md").is_err());
+    assert!(check_project(&root, "copy", Action::Open).is_err());
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;

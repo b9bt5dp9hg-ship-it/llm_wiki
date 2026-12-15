@@ -22,6 +22,11 @@ export function favoriteKey(project: WikiProject) {
   return JSON.stringify([project.id, recentProjectPathKey(project.path)])
 }
 
+function openedAt(project: ProjectRegistryEntry) {
+  const value = project.lastOpened
+  return typeof value === "number" && Number.isFinite(value) ? value : 0
+}
+
 // Only ambiguous history entries need a directory existence check. A failed
 // probe must not hide a potentially live copy, e.g. on a disconnected drive.
 export async function missingHistoryPaths(
@@ -45,7 +50,7 @@ export function projectCatalog(
 ): CatalogEntry[] {
   const known = new Map<string, WikiProject>()
   const byPath = new Map<string, WikiProject>()
-  for (const project of registry.filter(validProject).sort((a, b) => b.lastOpened - a.lastOpened)) {
+  for (const project of registry.filter(validProject).sort((a, b) => openedAt(b) - openedAt(a))) {
     const key = recentProjectPathKey(project.path)
     if (!known.has(project.id) && !byPath.has(key)) {
       known.set(project.id, project)

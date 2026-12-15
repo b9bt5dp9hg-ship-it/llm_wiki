@@ -6,6 +6,26 @@ const entry = (id: string, lastOpened: number, path = "/docs/" + id) =>
   ({ id, name: id, path, lastOpened })
 
 describe("project picker", () => {
+  it("uses the dated desktop entry when an older alias has no opening time, in either order", () => {
+    const alias = { ...recent, id: "archive" }
+    const current = { ...recent, lastOpened: 20 }
+    for (const registry of [[alias, current], [current, alias]]) {
+      const catalog = projectCatalog([recent], registry)
+      expect(filterProjects(catalog, "all", "", [])).toEqual([current])
+      expect(filterProjects(catalog, "recent", "", [])).toEqual([current])
+    }
+  })
+
+  it("keeps the original star if another ID takes over an untimed entry's path", () => {
+    const alias = { ...recent, id: "archive" }
+    const current = { ...recent, lastOpened: 20 }
+    const star = [favoriteKey(alias)]
+    const catalog = projectCatalog([recent], [alias, current])
+    expect(filterProjects(catalog, "favorites", "", star)).toEqual([])
+    expect(filterProjects(catalog, "favorites", "", [...star, favoriteKey(current)])).toEqual([current])
+    expect(filterProjects(projectCatalog([], [alias]), "favorites", "", star)).toEqual([alias])
+  })
+
   it("makes all registered projects searchable without expanding the watcher’s recent list", () => {
     const projects = Array.from({ length: 30 }, (_, i) => entry("Test-" + i, i))
     const recents = projects.slice(0, 10)

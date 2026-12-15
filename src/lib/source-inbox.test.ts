@@ -1,6 +1,25 @@
-import { describe, expect, it } from "vitest"
-import { filterInbox, inboxFolders, inboxKey, makeInbox, snapshotInbox } from "./source-inbox"
+import { describe, expect, it, vi } from "vitest"
+import { filterInbox, inboxFolders, inboxKey, makeInbox, readInbox, snapshotInbox } from "./source-inbox"
 import type { IngestTask } from "./ingest-queue"
+
+vi.mock("./ingest-cache", async original => ({
+  ...await original<typeof import("./ingest-cache")>(),
+  loadCache: async () => null,
+}))
+vi.mock("@tauri-apps/api/core", async original => ({
+  ...await original<typeof import("@tauri-apps/api/core")>(),
+  invoke: async (command: string, args: { projectId: string; projectPath: string }) => {
+    if (args.projectId !== "p" || !["/workspace", "/copy"].includes(args.projectPath)) {
+      throw new Error("Ambiguous project")
+    }
+    const name = args.projectPath.slice(1)
+    if (command === "list_local_source_documents") return [{ path: "raw/sources/" + name + ".pdf", addedAt: 123 }]
+    if (command === "list_local_source_headers") {
+      return [{ path: "wiki/sources/" + name + ".md", header: "---\nsources: [" + name + ".pdf]\n---" }]
+    }
+    throw new Error("Unexpected native request")
+  },
+}))
 
 const project = { id: "p", name: "Example", path: "/workspace" }
 const now = new Date(2026, 2, 31, 14)
@@ -15,6 +34,15 @@ const rows = snapshotInbox(project, docs, [
 ], {})
 
 describe("project document inbox", () => {
+  it("loads documents and page headers from the selected copy when IDs coincide", async () => {
+    for (const name of ["workspace", "copy"]) {
+      const inbox = await readInbox({ ...project, path: "/" + name })
+      expect(inbox).toMatchObject([{
+        path: "raw/sources/" + name + ".pdf", pages: ["wiki/sources/" + name + ".md"],
+      }])
+    }
+  })
+
   it("finds file numbers even when a scanner replaces slashes, without matching longer or unrelated numbers", () => {
     const docs = ["24-26", "24_26", "124-26", "24-260", "24 other 26"].map(n => file("Büro/Letter " + n, 30))
     const inbox = makeInbox(snapshotInbox(project, docs, [], {}), [], false)

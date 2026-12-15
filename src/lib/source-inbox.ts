@@ -46,8 +46,8 @@ export function snapshotInbox(
   }).sort((a, b) => b.addedAt - a.addedAt || a.path.localeCompare(b.path))
 }
 
-export function listInboxFiles(projectId: string) {
-  return invoke<DocumentFile[]>("list_local_source_documents", { projectId })
+export function listInboxFiles(projectId: string, projectPath: string) {
+  return invoke<DocumentFile[]>("list_local_source_documents", { projectId, projectPath })
 }
 
 export function visibleInbox(
@@ -65,9 +65,9 @@ export function visibleInbox(
 
 // Native reads only. Opening this view never starts a rescan or a model.
 export async function readInbox(project: WikiProject) {
-  const args = { projectId: project.id }
+  const args = { projectId: project.id, projectPath: project.path }
   const [documents, headers, cache] = await Promise.all([
-    listInboxFiles(project.id),
+    listInboxFiles(project.id, project.path),
     invoke<SourceHeader[]>("list_local_source_headers", args),
     loadCache(project.path),
   ])

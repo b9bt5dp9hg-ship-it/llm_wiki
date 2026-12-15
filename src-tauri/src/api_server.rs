@@ -742,6 +742,12 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     diff == 0
 }
 
+fn read_app_state(app: &AppHandle) -> Option<Value> {
+    let path = app.path().app_data_dir().ok()?.join("app-state.json");
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
 fn load_app_state(app: &AppHandle) -> Option<Value> {
     let now = Instant::now();
     let lock = APP_STATE_CACHE.get_or_init(|| Mutex::new(None));
@@ -755,11 +761,7 @@ fn load_app_state(app: &AppHandle) -> Option<Value> {
         }
     }
 
-    let path = app.path().app_data_dir().ok()?.join("app-state.json");
-    let loaded = fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
-    let value = loaded.or(previous);
+    let value = read_app_state(app).or(previous);
 
     if let Ok(mut cache) = lock.lock() {
         *cache = Some(CachedAppState {
@@ -789,10 +791,14 @@ fn handle_projects(app: &AppHandle) -> ApiResponse {
 }
 
 fn load_projects(app: &AppHandle) -> Vec<ProjectEntry> {
+    projects_from_state(load_app_state(app).as_ref())
+}
+
+fn projects_from_state(state: Option<&Value>) -> Vec<ProjectEntry> {
     let current = normalize_path(&clip_server::current_project_path());
     let mut by_path: BTreeMap<String, ProjectEntry> = BTreeMap::new();
 
-    if let Some(parsed) = load_app_state(app) {
+    if let Some(parsed) = state {
         if let Some(registry) = parsed.get("projectRegistry").and_then(Value::as_object) {
             for (id, value) in registry {
                 let path = value.get("path").and_then(Value::as_str).unwrap_or("");

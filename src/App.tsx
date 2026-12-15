@@ -620,7 +620,7 @@ function App() {
         return useWikiStore.getState()
       }
       if (request.action === "inbox") {
-        await openRequestedInbox(request, isActive, changeProject, () => listInboxFiles(request.projectId),
+        await openRequestedInbox(request, isActive, changeProject, () => listInboxFiles(request.projectId, request.projectPath),
           (file) => navigation().focusInbox(file, request.requestId))
       } else {
         await openRequestedPage(request, isActive, changeProject, readFile,

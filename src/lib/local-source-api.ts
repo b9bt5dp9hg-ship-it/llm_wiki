@@ -141,7 +141,7 @@ async function resolveSources(req: SourceRequest): Promise<SourceItem[]> {
     throw new Error("invalid_source")
   }
   const [headers, cache, exists, { localSourceQueue }, { folderContextForSourcePath }] = await Promise.all([
-    invoke<Header[]>("list_local_source_headers", { projectId }),
+    invoke<Header[]>("list_local_source_headers", { projectId, projectPath }),
     loadCache(projectPath),
     Promise.all(paths.map((path) => fileExists(projectPath + "/" + path))),
     import("./ingest-queue"),

@@ -30,7 +30,7 @@ export interface ProjectRegistryEntry {
   id: string
   path: string       // latest known filesystem path (normalized forward slashes)
   name: string
-  lastOpened: number
+  lastOpened?: number // Older registrations may predate the first desktop visit.
 }
 
 export type ProjectRegistry = Record<string, ProjectRegistryEntry>
