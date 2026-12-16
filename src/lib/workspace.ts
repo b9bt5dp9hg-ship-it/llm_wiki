@@ -3,12 +3,14 @@ import type { ProjectPathIndex } from "./wiki-page-resolver"
 import { getRelativePath, isAbsolutePath, normalizePath } from "./path-utils"
 import { projectLocationKey } from "./project-catalog"
 import { localFileQuery } from "./local-file-query"
+import { validSteps, type WorkStep } from "./work-steps"
 
 export interface WorkFolder {
   name: string
   next: string
   date: string
   search?: FolderSearch
+  steps?: WorkStep[]
   items: { path: string; done: boolean }[]
 }
 
@@ -130,6 +132,7 @@ export function parseWorkspace(raw: unknown): Workspace {
       || names.has(nameKey(folder.name)) || typeof folder.next !== "string" || folder.next.length > 500
       || !validDate(folder.date) || !Array.isArray(folder.items)) throw new Error("Invalid folder")
     names.add(nameKey(folder.name))
+    if (folder.steps !== undefined && !validSteps(folder.steps)) throw new Error("Invalid work steps")
     const search = folder.search
     if (search !== undefined && (typeof search?.query !== "string" || search.query.length > 200
       || !fileKinds.includes(search.kind))) throw new Error("Invalid saved search")
@@ -149,6 +152,11 @@ export function folderHandoff(folder: WorkFolder, files: DeskFiles, language: "d
   const lines = [folder.name]
   if (folder.next.trim()) lines.push((de ? "Nächster Schritt – " : "Next step – ") + folder.next.trim())
   if (folder.date) lines.push((de ? "Wiedervorlage – " : "Follow-up – ") + folder.date)
+  if (folder.steps?.length) {
+    lines.push("", de ? "Prüfschritte" : "Checklist")
+    for (const step of folder.steps) lines.push((step.done ? "[x] " : "[ ] ") + step.text)
+    if (folder.items.length) lines.push("", de ? "Dateien" : "Files")
+  }
   for (const { path, done } of folder.items) {
     const missing = files.has(path) ? "" : de ? " (nicht im Index)" : " (not indexed)"
     lines.push((done ? "[x] " : "[ ] ") + path + missing)

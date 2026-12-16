@@ -3,27 +3,39 @@ import { Check, Copy, Pencil, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { changeFolderName, folderHandoff, removeFolder, updateFolder } from "@/lib/workspace"
+import { mergeSteps } from "@/lib/work-steps"
 import { useAppDialog } from "@/stores/app-dialog-store"
 import { WorkspaceContext } from "./workspace-context"
 import { deskLabels } from "./workspace-labels"
 import { FileRow, type WorkspaceFiles } from "./file-finder"
+import { FolderSteps, useStepTemplate } from "./folder-steps"
 
 export function FolderNameForm({ create, onClose }: { create: boolean; onClose: () => void }) {
   const { language, state, save } = useContext(WorkspaceContext)!
   const t = deskLabels[language]
   const [name, setName] = useState(create ? "" : state.folders[state.active].name)
   const [error, setError] = useState(false)
+  const template = useStepTemplate(true)
   return (
     <form className="mb-3 w-full space-y-2" onSubmit={event => {
       event.preventDefault()
       const next = changeFolderName(state, name, create)
       if (!next) return setError(true)
-      save(next)
-      onClose()
+      if (create && template.labels) {
+        const steps = mergeSteps([], template.labels)
+        if (!steps) return
+        if (save(updateFolder(next, { steps }))) onClose()
+      } else if (save(next)) onClose()
     }} onKeyDown={event => { if (event.key === "Escape") onClose() }}>
       <Input autoFocus maxLength={80} aria-label={t.name} placeholder={t.name} value={name}
         onChange={event => { setName(event.target.value); setError(false) }} />
       {error && <p role="alert" className="text-xs text-destructive">{t.duplicate}</p>}
+      {create && <>
+        {template.picker}
+        {template.labels && <p className="text-xs text-muted-foreground">
+          {t.steps} ({template.labels.length}) · {t.copySteps}
+        </p>}
+      </>}
       <div className="flex flex-wrap gap-1">
         <Button type="submit" size="sm" disabled={!name.trim()}>{t.save}</Button>
         <Button type="button" size="sm" variant="ghost" onClick={onClose}>{t.cancel}</Button>
@@ -70,7 +82,7 @@ export function FolderPanel({ files, open }: WorkspaceFiles) {
               }}><Trash2 /></Button>}
           </div>
           <Button size="sm" variant="outline" title={t.copyHint} onClick={copy}
-            disabled={!folder.items.length && !folder.next.trim() && !folder.date}>
+            disabled={!folder.items.length && !folder.steps?.length && !folder.next.trim() && !folder.date}>
             {copied === "ok" ? <Check /> : <Copy />}<span aria-live="polite">{copied === "ok" ? t.copied : t.copy}</span>
           </Button>
         </div>
@@ -81,7 +93,7 @@ export function FolderPanel({ files, open }: WorkspaceFiles) {
           <span className="block">{t.next}</span>
           <textarea maxLength={500} rows={2} aria-label={t.next} placeholder={t.placeholder} value={folder.next}
             className="block w-full resize-y rounded-lg border border-input bg-background px-2.5 py-2 text-sm font-normal placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
-            onChange={event => save(updateFolder(state, { next: event.target.value }))} />
+            onChange={event => save(updateFolder(state, { next: event.target.value }), { keepDraft: true })} />
         </label>
         <label className="min-w-0 flex-[1_1_9rem] space-y-1.5 text-xs font-medium">
           <span className="block">{t.date}</span>
@@ -91,9 +103,11 @@ export function FolderPanel({ files, open }: WorkspaceFiles) {
             }} />
         </label>
       </div>
+      <FolderSteps />
       {folder.items.length ? (
         <div>
           <div className="mb-2 flex items-center gap-3 text-xs text-muted-foreground">
+            <span className="font-medium text-foreground">{t.documents}</span>
             <span className="tabular-nums">{checked} / {folder.items.length} {t.done}</span>
             <div className="h-1 flex-1 overflow-hidden rounded-full bg-muted">
               <div className="h-full bg-teal-600 dark:bg-teal-400" style={{ width: checked / folder.items.length * 100 + "%" }} />

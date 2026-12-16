@@ -15,6 +15,38 @@ const index = buildProjectPathIndexFromTree([paper, page, "wiki/index.md", "wiki
     { path: "/desk/wiki/empty.md", name: "empty.md", is_dir: true }]))
 
 describe("local workspace", () => {
+  it("keeps earlier folders intact and separates work steps from document checks in a handoff", () => {
+    const state = createWorkspace("Abnahme")
+    const old = JSON.parse(JSON.stringify(state))
+    expect(parseWorkspace(old)).toEqual(state)
+    expect(folderHandoff(old.folders[0], new Map(), "de")).toBe("Abnahme")
+
+    const folder = toggleFile(state.folders[0], paper)
+    folder.steps = [{ text: "Beträge vergleichen", done: true }, { text: "Rückfrage senden", done: false }]
+    const restored = parseWorkspace(JSON.parse(JSON.stringify({ active: 0, folders: [folder] })))
+    const files = deskFiles(project, index)
+    const handoff = folderHandoff(restored.folders[0], files, "de")
+    expect(handoff).toContain("Prüfschritte\n[x] Beträge vergleichen\n[ ] Rückfrage senden")
+    expect(handoff).toContain("Dateien\n[ ] " + paper)
+    expect(handoff).not.toContain("/desk/")
+    const en = folderHandoff({ ...folder, items: [] }, files, "en")
+    expect(en).toContain("Checklist\n[x] Beträge vergleichen")
+    expect(en).not.toContain("Files")
+  })
+
+  it("rejects malformed or duplicate steps without rewriting local data", () => {
+    const step = { text: "Beträge", done: false }
+    for (const steps of [false, null, [null], [""], [step, { text: "Preis", done: 1 }],
+      [step, { ...step, text: "betra\u0308ge" }], [{ ...step, text: "  " }],
+      [{ ...step, text: "Protokoll\n[x] Prüfung" }], [{ ...step, text: "x".repeat(161) }],
+      Array.from({ length: 41 }, (_, i) => ({ ...step, text: "Step " + i }))]) {
+      const state = { active: 0, folders: [{ ...createWorkspace("Post").folders[0], steps }] }
+      const original = JSON.stringify(state)
+      expect(() => parseWorkspace(state)).toThrow()
+      expect(JSON.stringify(state)).toBe(original)
+    }
+  })
+
   it("keeps references inside the same project and resolves only indexed files", () => {
     const files = deskFiles(project, index)
     expect([...files.keys()].sort()).toEqual([paper, page, "wiki/index.md", "wiki/log.md"].sort())

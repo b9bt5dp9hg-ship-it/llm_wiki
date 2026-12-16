@@ -34,6 +34,20 @@ afterEach(() => {
 })
 
 describe("workspace entry points", () => {
+  it("restores step progress independently of file count and enables a handoff without files", () => {
+    const state = createWorkspace("PR #143")
+    state.folders[0].steps = [{ text: "Gerät prüfen", done: true }, { text: "Belege sichern", done: false }]
+    saved.set(workspaceKey(project), JSON.stringify(state))
+    const html = renderDesk()
+    expect(html).toContain("Gerät prüfen")
+    expect(html).toContain("Belege sichern")
+    expect(html).toContain('aria-label="Prüfschritte"')
+    const handoff = html.split("<button").find(part => part.split("</button>")[0].includes("Übergabe kopieren"))
+    expect(handoff).toBeDefined()
+    expect(handoff).not.toContain("disabled=\"\"")
+    expect(write).not.toHaveBeenCalled()
+  })
+
   it("uses the current project's local state, exposes available shortcuts and leaves storage untouched on open", () => {
     const state = createWorkspace("Receipts")
     state.folders[0].next = "Compare totals"

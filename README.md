@@ -417,7 +417,9 @@ npm run tauri dev      # Development
 npm run tauri build    # Production build
 ```
 
-Local macOS install: `scripts/install-macos-app.sh` copies the built app to `/Applications` and signs it with your "Apple Development" certificate. Without that, the ad-hoc signature changes on every build and macOS silently drops Full Disk Access.
+On macOS, keep one installation at `/Applications/LLM Wiki.app` with the identifier `com.llmwiki.app`. Workspaces, checklists and projects share this app. Test changes with fixtures in the existing test suite. Do not create a separately named client, app identifier or test installation.
+
+`scripts/install-macos-app.sh` updates that location and rejects alternate destinations. It signs the built app with your "Apple Development" certificate. Without that, the ad-hoc signature changes on every build and macOS silently drops Full Disk Access.
 
 ### Chrome Extension
 

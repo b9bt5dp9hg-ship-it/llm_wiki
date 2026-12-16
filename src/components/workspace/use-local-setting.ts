@@ -12,7 +12,7 @@ export function useLocalSetting<T>(key: string, initial: T, parse: (data: unknow
     }
   })
 
-  function save(value: T) {
+  function save(value: T, { keepDraft = false } = {}) {
     try {
       // Only a failed initial read is permanent. A quota error can be
       // recovered by shortening a note or removing a reference.
@@ -20,8 +20,12 @@ export function useLocalSetting<T>(key: string, initial: T, parse: (data: unknow
       const raw = JSON.stringify(value)
       localStorage.setItem(key, raw)
       setSnapshot({ raw, value, error: false })
+      return true
     } catch {
-      setSnapshot({ ...snapshot, value, error: true })
+      // Only a live text input needs its uncommitted value. A failed
+      // command must still be retryable against the previous snapshot.
+      setSnapshot({ ...snapshot, value: keepDraft ? value : snapshot.value, error: true })
+      return false
     }
   }
 

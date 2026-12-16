@@ -140,7 +140,7 @@ export function WorkspaceHome() {
               })}
             </div>
           </aside>
-          <FolderPanel key={state.active} files={files} open={open} />
+          <FolderPanel key={state.active + ":" + state.folders.length} files={files} open={open} />
         </div>
 
         <FileFinder files={files} open={open} />

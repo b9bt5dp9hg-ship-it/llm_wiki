@@ -21,7 +21,7 @@ function initialFinder(state: Workspace): Finder {
 type Desk = {
   project: WikiProject
   state: Workspace
-  save: (state: Workspace) => void
+  save: (state: Workspace, options?: { keepDraft: boolean }) => boolean
   language: InboxLanguage
   changeLanguage: (language: InboxLanguage) => void
   finder: Finder
@@ -35,9 +35,10 @@ export function WorkspaceProvider({ project, children }: { project: WikiProject;
   const t = deskLabels[language]
   const { value: state, save: persist, error } = useLocalSetting(workspaceKey(project), createWorkspace(t.initial), parseWorkspace)
   const [finder, setFinder] = useState(() => initialFinder(state))
-  function save(next: Workspace) {
+  const save: Desk["save"] = (next, options) => {
+    if (!persist(next, options)) return false
     if (next.active !== state.active || next.folders.length !== state.folders.length) setFinder(initialFinder(next))
-    persist(next)
+    return true
   }
   function changeLanguage(next: InboxLanguage) {
     setLanguage(next)
