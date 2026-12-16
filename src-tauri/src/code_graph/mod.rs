@@ -6,6 +6,7 @@ pub mod cache;
 pub mod index;
 pub mod model;
 pub mod probe;
+pub mod query;
 pub mod registry;
 pub mod state;
 pub mod update;

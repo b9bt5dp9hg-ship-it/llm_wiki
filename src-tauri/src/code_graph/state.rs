@@ -50,6 +50,12 @@ impl std::ops::Deref for RepoListItem {
     }
 }
 
+impl std::fmt::Debug for CodeGraphState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CodeGraphState").field("registry_path", &self.registry_path).finish_non_exhaustive()
+    }
+}
+
 pub struct CodeGraphState {
     registry_path: PathBuf,
     client_config: Option<PathBuf>,

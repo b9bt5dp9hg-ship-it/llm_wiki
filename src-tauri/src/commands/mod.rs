@@ -1,5 +1,6 @@
 pub mod claude_cli;
 mod cli_resolver;
+pub mod code_graph;
 pub mod codex_cli;
 pub mod ebook;
 pub mod external_search;

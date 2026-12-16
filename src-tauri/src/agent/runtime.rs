@@ -8,6 +8,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::code_graph::agent_text::routing_rules;
+use crate::code_graph::query::CODE_TOOLS;
+use crate::code_graph::state::CodeGraphState;
 use crate::commands::search::SearchEmbeddingConfig;
 
 use super::cancel::AgentCancellationToken;
@@ -42,6 +45,13 @@ const MAX_SKILL_REFERENCE_BYTES: u64 = 256 * 1024;
 const MAX_USER_INPUT_FIELDS: usize = 12;
 const MAX_USER_INPUT_OPTIONS: usize = 8;
 const MAX_USER_INPUT_TEXT_CHARS: usize = 400;
+const MAX_CODE_CONTEXT_CHARS: usize = 12_000;
+const CODE_TOOL_HELP: &str = "\
+- {\"action\":\"tool\",\"tool\":\"code.search\",\"query\":\"name or path\",\"repo\":\"optional\"}: find symbols and files.
+- {\"action\":\"tool\",\"tool\":\"code.node\",\"repo\":\"...\",\"id\":\"id or exact name\"}: location, callers, callees, imports and references of one symbol.
+- {\"action\":\"tool\",\"tool\":\"code.path\",\"repo\":\"...\",\"from\":\"...\",\"to\":\"...\"}: shortest connection between two symbols.
+- {\"action\":\"tool\",\"tool\":\"code.dependents\",\"repo\":\"...\",\"id\":\"...\",\"depth\":1}: what depends on a symbol, depth 1 to 3.
+";
 const SHELL_APPROVAL_REQUIRED_OBSERVATION: &str = "shell.exec.approval_required";
 
 pub type AgentEventSink = Arc<dyn Fn(AgentEvent) + Send + Sync>;
@@ -54,6 +64,7 @@ pub struct AgentRuntime {
     llm_config: Option<LlmConfig>,
     web_search_config: Option<WebSearchConfig>,
     anytxt_config: Option<AnyTxtConfig>,
+    code_graph: Option<Arc<CodeGraphState>>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -122,6 +133,18 @@ struct AgentLoopAction {
     #[serde(default)]
     top_k: Option<usize>,
     #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    from: Option<String>,
+    #[serde(default)]
+    to: Option<String>,
+    #[serde(default)]
+    directed: Option<bool>,
+    #[serde(default)]
+    depth: Option<usize>,
+    #[serde(default)]
     fields: Option<Value>,
     #[serde(default)]
     questions: Option<Value>,
@@ -151,6 +174,7 @@ impl AgentRuntime {
             llm_config,
             web_search_config,
             anytxt_config,
+            code_graph: None,
         }
     }
 
@@ -1266,7 +1290,20 @@ impl AgentRuntime {
                 }
             }
         } else {
-            answer_without_backend_generator(message, &references, request.allow_empty_retrieval)?
+            let code = self
+                .code_context(message, &request, &mut tool_events, &mut events, &event_sink)
+                .await;
+            let wiki = answer_without_backend_generator(
+                message,
+                &references,
+                request.allow_empty_retrieval || code.is_some(),
+            )?;
+            [Some(wiki), code]
+                .into_iter()
+                .flatten()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n")
         };
         emit_event(
             &mut events,
@@ -1361,6 +1398,7 @@ impl AgentRuntime {
         let mut last_prompt_chars = 0usize;
         let has_explicit_skills =
             request.skill_mode == AgentSkillMode::Explicit && !skills.is_empty();
+        let code_rules = self.code_rules(request);
         let max_iterations = agent_loop_iteration_budget(request.mode, has_explicit_skills);
         let retrieval_budget =
             agent_loop_retrieval_budget(request.mode, request.retrieval_mode, has_explicit_skills);
@@ -1485,6 +1523,10 @@ impl AgentRuntime {
                             .any(|reference| reference.kind == "workspace"),
                     ),
                 )
+            };
+            let system = match &code_rules {
+                Some(rules) if !must_finalize => format!("{system}\n\n{rules}"),
+                _ => system,
             };
             let fitted_context =
                 fit_context_to_model(BuiltAgentContext { system, user }, self.llm_config.as_ref());
@@ -2222,6 +2264,16 @@ impl AgentRuntime {
                     "expectedRevision": action.expected_revision,
                 }))
             }
+            tool if CODE_TOOLS.contains(&tool) => Ok(serde_json::json!({
+                "query": action.query,
+                "topK": top_k,
+                "repo": action.repo,
+                "id": action.id,
+                "from": action.from,
+                "to": action.to,
+                "directed": action.directed,
+                "depth": action.depth,
+            })),
             "skill.read_file" => {
                 let path = action
                     .path
@@ -2323,6 +2375,9 @@ impl AgentRuntime {
                     })
                     .count();
                 Ok(format!("{count} result(s), {added} new"))
+            }
+            tool if CODE_TOOLS.contains(&tool) => {
+                Ok(value.get("text").and_then(Value::as_str).unwrap_or_default().to_string())
             }
             "wiki.read_page" => {
                 let path = value
@@ -2490,7 +2545,61 @@ impl AgentRuntime {
             embedding_config: self.embedding_config.clone(),
             web_search_config: self.web_search_config.clone(),
             anytxt_config: self.anytxt_config.clone(),
+            code_graph: self.code_graph.clone(),
         }
+    }
+
+    pub fn with_code_graph(mut self, code_graph: Option<Arc<CodeGraphState>>) -> Self {
+        self.code_graph = code_graph;
+        self
+    }
+
+    /// Code graphs are repository data, not raw sources, and follow the same
+    /// switch as the wiki tools.
+    fn usable_code_graph(&self, request: &AgentChatRequest) -> Option<&Arc<CodeGraphState>> {
+        self.code_graph.as_ref().filter(|_| {
+            request.tools.wiki && request.retrieval_mode != AgentRetrievalMode::Faithful
+        })
+    }
+
+    /// Tool list and routing for the Agent loop; `None` without repositories.
+    fn code_rules(&self, request: &AgentChatRequest) -> Option<String> {
+        let repos = self.usable_code_graph(request)?.repo_names();
+        (!repos.is_empty()).then(|| {
+            format!("Code tools, backed by the code graph:\n{CODE_TOOL_HELP}{}", routing_rules(&repos))
+        })
+    }
+
+    /// Code evidence for chat models that cannot call tools, such as the CLI
+    /// providers: looked up for the code names in the question itself.
+    async fn code_context(
+        &self,
+        message: &str,
+        request: &AgentChatRequest,
+        tool_events: &mut Vec<AgentToolEvent>,
+        events: &mut Vec<AgentEvent>,
+        event_sink: &Option<AgentEventSink>,
+    ) -> Option<String> {
+        let code_graph = self.usable_code_graph(request)?.clone();
+        let question = message.to_string();
+        let found = tokio::task::spawn_blocking(move || code_graph.chat_context(&question))
+            .await
+            .ok()
+            .flatten()?;
+        tool_emit_event(
+            tool_events,
+            events,
+            event_sink,
+            AgentToolEvent {
+                tool: "code.search".to_string(),
+                status: "completed".to_string(),
+                detail: None,
+            },
+        );
+        Some(format!(
+            "Code graph (repository code, not wiki pages; cite as file:line):\n{}",
+            trim_chars(&found, MAX_CODE_CONTEXT_CHARS)
+        ))
     }
 
     async fn plan_tools_with_model(
@@ -2934,7 +3043,7 @@ fn is_agent_retrieval_tool(tool: &str) -> bool {
             | "graph.search"
             | "web.search"
             | "anytxt.search"
-    )
+    ) || CODE_TOOLS.contains(&tool)
 }
 
 fn canonical_json(value: &Value) -> String {
@@ -2984,6 +3093,7 @@ fn wiki_page_result_has_content(tool: &str, value: &Value) -> bool {
             .and_then(Value::as_str)
             .is_some_and(|content| !content.trim().is_empty())
             || value.get("nextOffset").and_then(Value::as_u64).is_some())
+        || CODE_TOOLS.contains(&tool) && value.get("found").and_then(Value::as_bool) == Some(true)
 }
 
 fn discard_stale_page_slices(
@@ -3011,7 +3121,7 @@ fn retrieval_added_evidence(
     reference_count_after: usize,
 ) -> bool {
     reference_count_after > reference_count_before
-        || (tool == "wiki.read_page" && page_content_present)
+        || ((tool == "wiki.read_page" || CODE_TOOLS.contains(&tool)) && page_content_present)
 }
 
 fn should_fallback_wiki_search(
@@ -3260,7 +3370,8 @@ fn is_agent_loop_tool_name(value: &str) -> bool {
             | "workspace.append_file"
             | "shell.exec"
             | "deep_research.run"
-    ) || is_user_ask_tool(value)
+    ) || CODE_TOOLS.contains(&value)
+        || is_user_ask_tool(value)
 }
 
 fn is_user_ask_tool(tool: &str) -> bool {
@@ -3520,6 +3631,13 @@ fn summarize_tool_input(tool: &str, input: &Value) -> Option<String> {
                 .and_then(Value::as_str)
                 .map(str::to_string)
         }
+        tool if CODE_TOOLS.contains(&tool) => {
+            let text = |key| input.get(key).and_then(Value::as_str);
+            match (text("from"), text("to")) {
+                (Some(from), Some(to)) => Some(format!("{from} → {to}")),
+                _ => text("query").or_else(|| text("id")).map(str::to_string),
+            }
+        }
         "skill.read_file" => input
             .get("path")
             .and_then(Value::as_str)
@@ -3634,10 +3752,11 @@ fn require_tool_permission(
     permission_policy: &PermissionPolicy,
 ) -> Result<(), String> {
     if request.retrieval_mode == AgentRetrievalMode::Faithful
-        && matches!(
-            tool,
-            "wiki.search" | "wiki.read_page" | "graph.search" | "web.search" | "anytxt.search"
-        )
+        && (CODE_TOOLS.contains(&tool)
+            || matches!(
+                tool,
+                "wiki.search" | "wiki.read_page" | "graph.search" | "web.search" | "anytxt.search"
+            ))
     {
         return Err(format!(
             "{tool} is unavailable in faithful-source mode; use source.search"
@@ -3651,6 +3770,12 @@ fn require_tool_permission(
             permission_policy.require(AgentCapability::SearchWiki)
         }
         "wiki.read_page" | "graph.search" => {
+            if !request.tools.wiki {
+                return Err(format!("{tool} is disabled for this turn"));
+            }
+            permission_policy.require(AgentCapability::ReadProject)
+        }
+        tool if CODE_TOOLS.contains(&tool) => {
             if !request.tools.wiki {
                 return Err(format!("{tool} is disabled for this turn"));
             }
@@ -4984,6 +5109,93 @@ mod tests {
         assert!(!built.system.contains("generated overview evidence"));
         assert!(!built.system.contains("domain schema evidence"));
         assert!(built.system.contains("/project/agent-workspace"));
+    }
+
+    fn code_graph_state(root: &std::path::Path) -> Arc<CodeGraphState> {
+        let repo = root.join("Demo");
+        fs::create_dir_all(repo.join("graphify-out")).unwrap();
+        fs::write(
+            repo.join("graphify-out/graph.json"),
+            r#"{"nodes":[{"id":"a","label":"verifyPurchase()","file_type":"code","source_file":"server/verify.ts","source_location":"L3"},
+                {"id":"b","label":"handleRequest()","file_type":"code"}],
+                "links":[{"source":"b","target":"a","relation":"calls"}]}"#,
+        )
+        .unwrap();
+        let state = CodeGraphState::new(root.join("code-projects.json"), None);
+        state.add(&repo).unwrap();
+        Arc::new(state)
+    }
+
+    #[tokio::test]
+    async fn code_questions_reach_the_code_graph_without_a_tool_calling_model() {
+        let project = temp_project("code-context");
+        let runtime =
+            AgentRuntime::new("p", project.to_string_lossy(), None, None, None, None)
+                .with_code_graph(Some(code_graph_state(&project)));
+        let ask = |message: &str, retrieval_mode| AgentChatRequest {
+            message: message.to_string(),
+            retrieval_mode,
+            allow_empty_retrieval: true,
+            ..Default::default()
+        };
+        let code = runtime
+            .run_once(ask("Wer ruft verifyPurchase auf?", AgentRetrievalMode::Standard))
+            .await
+            .unwrap();
+        assert!(code.message.contains("server/verify.ts:3"), "{}", code.message);
+        assert!(code.message.contains("handleRequest"), "{}", code.message);
+        assert!(code.tool_events.iter().any(|event| event.tool == "code.search"));
+        let prose = runtime
+            .run_once(ask("Welche Fristen gelten?", AgentRetrievalMode::Standard))
+            .await
+            .unwrap();
+        assert!(!prose.message.contains("Code graph"), "{}", prose.message);
+        let faithful = ask("Wer ruft verifyPurchase auf?", AgentRetrievalMode::Faithful);
+        assert!(runtime.usable_code_graph(&faithful).is_none());
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[tokio::test]
+    async fn code_tools_run_in_the_agent_loop() {
+        let project = temp_project("code-tools");
+        let runtime =
+            AgentRuntime::new("p", project.to_string_lossy(), None, None, None, None)
+                .with_code_graph(Some(code_graph_state(&project)));
+        let request = AgentChatRequest::default();
+        let rules = runtime.code_rules(&request).unwrap();
+        assert!(rules.contains("code.dependents") && rules.contains("Demo"), "{rules}");
+        let action = parse_agent_loop_action(
+            r#"{"tool":"code.node","repo":"Demo","id":"verifyPurchase"}"#,
+        );
+        assert_eq!(action.action, "tool");
+        let input = runtime.agent_loop_tool_input(&request, "code.node", &action).unwrap();
+        assert_eq!(summarize_tool_input("code.node", &input).as_deref(), Some("verifyPurchase"));
+        let value = tools::BuiltinToolRegistry
+            .execute("code.node", input, runtime.tool_context())
+            .await
+            .unwrap();
+        // Symbols are evidence although they are no wiki references.
+        assert!(wiki_page_result_has_content("code.node", &value));
+        assert!(retrieval_added_evidence("code.node", true, 0, 0));
+        let text = runtime
+            .record_loop_tool_success("code.node", value, &mut Vec::new(), &mut Vec::new(), &None)
+            .unwrap();
+        assert!(text.contains("server/verify.ts:3") && text.contains("handleRequest"), "{text}");
+        let plain = AgentRuntime::new("p", "/tmp/unused-code-test", None, None, None, None);
+        assert!(plain.code_rules(&request).is_none());
+        fs::remove_dir_all(project).unwrap();
+    }
+
+    #[test]
+    fn faithful_mode_rejects_code_tools() {
+        let request = AgentChatRequest {
+            retrieval_mode: AgentRetrievalMode::Faithful,
+            ..Default::default()
+        };
+        let policy = PermissionPolicy::api_default();
+        for tool in CODE_TOOLS {
+            assert!(require_tool_permission(tool, &request, &policy).is_err(), "{tool}");
+        }
     }
 
     #[test]

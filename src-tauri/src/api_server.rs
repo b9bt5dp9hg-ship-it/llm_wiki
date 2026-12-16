@@ -17,6 +17,7 @@ use tiny_http::{Header, Method, Response, Server, StatusCode};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
+use crate::code_graph::api::{answer, parse_code_route};
 use crate::cors::{local_cors_headers, request_origin};
 use crate::{agent, clip_server, commands, server_bind};
 
@@ -408,8 +409,23 @@ fn handle_request(
         (&Method::Post, ["projects", project_id, "chat", session_id, "cancel"]) => {
             handle_cancel_chat(app, project_id, session_id)
         }
+        (method, ["code", ..]) => handle_code(app, method, &parts, body),
         _ => err(404, "Not found"),
     }
+}
+
+fn handle_code(app: &AppHandle, method: &Method, parts: &[&str], body: &str) -> ApiResponse {
+    // Repository names may be used instead of ids and contain spaces.
+    let parts: Vec<String> = parts.iter().map(|part| percent_decode(part)).collect();
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    let Some(route) = parse_code_route(&method.to_string(), &parts) else {
+        return err(404, "Not found");
+    };
+    let Some(state) = crate::code_graph_of(app) else {
+        return err(503, "The code graph is not available");
+    };
+    let (status, body) = answer(&state, &route, body);
+    ApiResponse { status, body }
 }
 
 fn should_rate_limit(method: &Method, url: &str) -> bool {
@@ -2105,7 +2121,8 @@ fn prepare_chat(
         runtime_config.llm,
         runtime_config.web_search,
         runtime_config.anytxt,
-    );
+    )
+    .with_code_graph(crate::code_graph_of(app));
     let user_message_for_session = req.message.clone();
     let persist_session = req.persist_session;
     let session_id = req.session_id.clone().unwrap_or_default();

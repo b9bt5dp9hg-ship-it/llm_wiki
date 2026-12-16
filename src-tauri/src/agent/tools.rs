@@ -8,7 +8,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,8 @@ use tokio::task::JoinHandle;
 use tokio::time::{timeout, Duration};
 use walkdir::WalkDir;
 
+use crate::code_graph::query::{run_tool, CODE_TOOLS};
+use crate::code_graph::state::CodeGraphState;
 use crate::commands::external_search::file_url_for_path;
 use crate::commands::search::{self, SearchEmbeddingConfig};
 
@@ -100,6 +102,7 @@ pub struct ToolContext<'a> {
     pub embedding_config: Option<SearchEmbeddingConfig>,
     pub web_search_config: Option<WebSearchConfig>,
     pub anytxt_config: Option<AnyTxtConfig>,
+    pub code_graph: Option<Arc<CodeGraphState>>,
 }
 
 impl ToolRegistry for BuiltinToolRegistry {
@@ -238,6 +241,18 @@ impl ToolRegistry for BuiltinToolRegistry {
                     .map_err(|err| format!("source.search worker failed: {err}"))??;
                     serde_json::to_value(references)
                         .map_err(|err| format!("Failed to serialize source.search result: {err}"))
+                }
+                tool if CODE_TOOLS.contains(&tool) => {
+                    let code_graph = context
+                        .code_graph
+                        .clone()
+                        .ok_or_else(|| "The code graph is not available".to_string())?;
+                    let tool = tool.to_string();
+                    let answer =
+                        tokio::task::spawn_blocking(move || run_tool(&code_graph, &tool, &input))
+                            .await
+                            .map_err(|err| format!("Code graph task failed: {err}"))??;
+                    Ok(json!({ "text": answer.text, "found": answer.found }))
                 }
                 "graph.search" => {
                     let query = tool_query(&input, "graph.search")?.to_string();
@@ -517,6 +532,62 @@ pub fn builtin_tool_specs() -> Vec<ToolSpec> {
                     "topK": { "type": "integer", "minimum": 1, "maximum": 10 }
                 },
                 "required": ["query"]
+            })),
+        },
+        ToolSpec {
+            name: "code.search".to_string(),
+            description: "Find functions, classes and files in the registered code repositories by name or path. Use this instead of wiki.search for questions about source code.".to_string(),
+            effects: vec![ToolEffect::Read],
+            parameters: Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "repo": { "type": "string", "description": "Repository name or id. Searches all repositories when absent." },
+                    "topK": { "type": "integer", "minimum": 1, "maximum": 10 }
+                },
+                "required": ["query"]
+            })),
+        },
+        ToolSpec {
+            name: "code.node".to_string(),
+            description: "Describe one code symbol: location, area, callers, callees, imports and references. Accepts an id from code.search or an exact name; ambiguous names return candidates.".to_string(),
+            effects: vec![ToolEffect::Read],
+            parameters: Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "repo": { "type": "string", "description": "Repository name or id; optional when only one is registered." },
+                    "id": { "type": "string" }
+                },
+                "required": ["id"]
+            })),
+        },
+        ToolSpec {
+            name: "code.path".to_string(),
+            description: "Shortest connection between two code symbols, following calls, imports and references.".to_string(),
+            effects: vec![ToolEffect::Read],
+            parameters: Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "repo": { "type": "string", "description": "Repository name or id; optional when only one is registered." },
+                    "from": { "type": "string" },
+                    "to": { "type": "string" },
+                    "directed": { "type": "boolean", "default": true }
+                },
+                "required": ["from", "to"]
+            })),
+        },
+        ToolSpec {
+            name: "code.dependents".to_string(),
+            description: "Symbols that depend on a code symbol, directly or over up to three steps.".to_string(),
+            effects: vec![ToolEffect::Read],
+            parameters: Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "repo": { "type": "string", "description": "Repository name or id; optional when only one is registered." },
+                    "id": { "type": "string" },
+                    "depth": { "type": "integer", "minimum": 1, "maximum": 3, "default": 1 }
+                },
+                "required": ["id"]
             })),
         },
         ToolSpec {
@@ -3052,6 +3123,17 @@ mod tests {
     }
 
     #[test]
+    fn code_tools_are_registered() {
+        let names = builtin_tool_specs()
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect::<Vec<_>>();
+        for tool in CODE_TOOLS {
+            assert!(names.iter().any(|name| name == tool), "{tool}");
+        }
+    }
+
+    #[test]
     fn read_wiki_page_rejects_traversal() {
         let err = read_wiki_page("/tmp/project", "../secret.md").unwrap_err();
         assert!(err.contains("wiki.read_page"));
@@ -3119,6 +3201,7 @@ mod tests {
             embedding_config: None,
             web_search_config: None,
             anytxt_config: None,
+            code_graph: None,
         };
 
         let read = registry
@@ -3168,6 +3251,7 @@ mod tests {
             embedding_config: None,
             web_search_config: None,
             anytxt_config: None,
+            code_graph: None,
         };
         let read = registry
             .execute(
@@ -3313,6 +3397,7 @@ mod tests {
             embedding_config: None,
             web_search_config: None,
             anytxt_config: None,
+            code_graph: None,
         };
         let first = registry
             .execute(
@@ -3380,6 +3465,7 @@ mod tests {
             embedding_config: None,
             web_search_config: None,
             anytxt_config: None,
+            code_graph: None,
         };
         let read = registry
             .execute(
@@ -3410,6 +3496,7 @@ mod tests {
             embedding_config: None,
             web_search_config: None,
             anytxt_config: None,
+            code_graph: None,
         };
         let output = registry
             .execute(
