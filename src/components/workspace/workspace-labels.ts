@@ -1,6 +1,8 @@
 export const deskLabels = {
   de: {
     title: "Arbeitsplatz", folders: "Arbeitsmappen", initial: "Merkliste",
+    tomorrow: "Morgen", inWeek: "In 7 Tagen", clearDate: "Wiedervorlage entfernen",
+    changedDate: "Die Wiedervorlage hat sich geändert. Prüfe die Mappe und das Datum.",
     add: "Zur Mappe hinzufügen", remove: "Aus Mappe entfernen", home: "Zum Arbeitsplatz",
     create: "Neue Mappe", rename: "Mappe umbenennen", name: "Name der Mappe", save: "Speichern",
     cancel: "Abbrechen", duplicate: "Wähle einen freien Namen mit bis zu 80 Zeichen.",
@@ -32,6 +34,8 @@ export const deskLabels = {
   },
   en: {
     title: "Workspace", folders: "Working folders", initial: "Reading list",
+    tomorrow: "Tomorrow", inWeek: "In 7 days", clearDate: "Remove follow-up",
+    changedDate: "This follow-up has changed. Check the folder and date.",
     add: "Add to folder", remove: "Remove from folder", home: "Go to workspace",
     create: "New folder", rename: "Rename folder", name: "Folder name", save: "Save",
     cancel: "Cancel", duplicate: "Choose an unused name of up to 80 characters.",

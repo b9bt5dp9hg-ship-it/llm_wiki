@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
-import { FolderOpen, Plus, Search, Star, X } from "lucide-react"
+import { CalendarClock, FolderOpen, Plus, Search, Star, X } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -11,12 +11,14 @@ import { readProjectRegistry, type ProjectRegistryEntry } from "@/lib/project-id
 import { filterProjects, missingHistoryPaths, parseFavorites, projectCatalog, projectLocationKey, type ProjectFilter } from "@/lib/project-catalog"
 import { fileExists } from "@/commands/fs"
 import type { WikiProject } from "@/types/wiki"
+import type { FollowUp } from "@/lib/follow-ups"
+import { FollowUpList } from "./follow-up-list"
 import logo from "@/assets/logo.jpg"
 
 interface WelcomeScreenProps {
   onCreateProject: () => void
   onOpenProject: () => void
-  onSelectProject: (project: WikiProject) => void
+  onSelectProject: (project: WikiProject, followUp?: FollowUp) => void
 }
 
 export function WelcomeScreen({ onCreateProject, onOpenProject, onSelectProject }: WelcomeScreenProps) {
@@ -29,6 +31,7 @@ export function WelcomeScreen({ onCreateProject, onOpenProject, onSelectProject 
   const [loading, setLoading] = useState(true)
   const [filter, setFilter] = useState<ProjectFilter>("recent")
   const [query, setQuery] = useState("")
+  const [showFollowUps, setShowFollowUps] = useState(false)
   const favorites = useLocalSetting<string[]>("project-favorites:v1", [], parseFavorites)
 
   useEffect(() => {
@@ -93,7 +96,10 @@ export function WelcomeScreen({ onCreateProject, onOpenProject, onSelectProject 
         {favorites.error && <p role="alert" className="text-sm text-destructive">
           {de ? "Favoriten können derzeit nicht gespeichert werden." : "Favorites cannot be saved right now."}
         </p>}
-        {!loading && catalog.length > 0 && (
+        {!loading && catalog.length > 0 && (showFollowUps ? (
+          <FollowUpList catalog={catalog} de={de} onBack={() => setShowFollowUps(false)}
+            onOpen={item => onSelectProject(item.project, item)} />
+        ) : (
           <section aria-label={labels.all} className="space-y-3">
             <div className="relative">
               <Search className="absolute top-2.5 left-3 size-4 text-muted-foreground" />
@@ -118,6 +124,9 @@ export function WelcomeScreen({ onCreateProject, onOpenProject, onSelectProject 
                   </span>
                 </Button>
               ))}
+              <Button size="sm" variant="ghost" onClick={() => setShowFollowUps(true)}>
+                <CalendarClock />{de ? "Wiedervorlagen" : "Follow-ups"}
+              </Button>
             </div>
             {matches.length ? (
               <ul className="max-h-[50vh] divide-y overflow-y-auto rounded-xl border">
@@ -154,7 +163,7 @@ export function WelcomeScreen({ onCreateProject, onOpenProject, onSelectProject 
                 : (de ? "Keine passenden Projekte" : "No matching projects")}
             </p>}
           </section>
-        )}
+        ))}
       </div>
     </main>
   )

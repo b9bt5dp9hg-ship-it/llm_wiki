@@ -10,6 +10,7 @@ import { useAppDialog } from "@/stores/app-dialog-store"
 import type { WikiProject } from "@/types/wiki"
 import { deskLabels } from "./workspace-labels"
 import { useLocalSetting } from "./use-local-setting"
+import { selectFollowUp } from "@/lib/follow-ups"
 
 type Finder = FolderSearch & { limit: number; browse?: boolean }
 
@@ -31,12 +32,20 @@ type Desk = {
 export const WorkspaceContext = createContext<Desk | null>(null)
 
 export function WorkspaceProvider({ project, children }: { project: WikiProject; children: ReactNode }) {
+  // Only the opening request may choose the initial folder. Later store
+  // updates must not steal focus or reset a search the user has edited.
+  const [followUp] = useState(() => useWikiStore.getState().projectFollowUp)
   const [language, setLanguage] = useState(inboxLanguage)
   const t = deskLabels[language]
-  const { value: state, save: persist, error } = useLocalSetting(workspaceKey(project), createWorkspace(t.initial), parseWorkspace)
+  const { value: state, save: persist, error } = useLocalSetting(workspaceKey(project), createWorkspace(t.initial), data => {
+    const stored = parseWorkspace(data)
+    return followUp ? selectFollowUp(stored, project, followUp) ?? stored : stored
+  })
+  const [changed, setChanged] = useState(() => !!followUp && !selectFollowUp(state, project, followUp))
   const [finder, setFinder] = useState(() => initialFinder(state))
   const save: Desk["save"] = (next, options) => {
     if (!persist(next, options)) return false
+    setChanged(false)
     if (next.active !== state.active || next.folders.length !== state.folders.length) setFinder(initialFinder(next))
     return true
   }
@@ -48,6 +57,7 @@ export function WorkspaceProvider({ project, children }: { project: WikiProject;
   return (
     <WorkspaceContext.Provider value={{ project, state, save, language, changeLanguage, finder, setFinder }}>
       {error && <p role="alert" className="shrink-0 border-b px-4 py-2 text-sm text-destructive">{t.unsaved}</p>}
+      {changed && !error && <p role="status" className="shrink-0 border-b px-4 py-2 text-sm">{t.changedDate}</p>}
       <div className="min-h-0 flex-1 overflow-hidden">{children}</div>
     </WorkspaceContext.Provider>
   )

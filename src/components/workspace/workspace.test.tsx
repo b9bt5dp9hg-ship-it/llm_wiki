@@ -10,7 +10,8 @@ const project = { id: "p", name: "Library", path: "/Shelf/A" }
 const saved = new Map<string, string>()
 const write = vi.fn()
 
-function renderDesk() {
+function renderDesk(followUp?: { project: typeof project; name: string; date: string }) {
+  useWikiStore.getState().setProject(project, followUp)
   return renderToStaticMarkup(
     <WorkspaceProvider project={project}>
       <WorkspaceHome />
@@ -45,6 +46,41 @@ describe("workspace entry points", () => {
     const handoff = html.split("<button").find(part => part.split("</button>")[0].includes("Übergabe kopieren"))
     expect(handoff).toBeDefined()
     expect(handoff).not.toContain("disabled=\"\"")
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it("opens the requested folder and saved search without rewriting the last active folder", () => {
+    const state = createWorkspace("Inbox")
+    const followUp = { project, name: "Post", date: "2026-12-20" }
+    state.folders.push({
+      ...state.folders[0], name: followUp.name, date: followUp.date, next: "Belege abgleichen",
+      search: { query: "24/26", kind: "original" },
+    })
+    saved.set(workspaceKey(project), JSON.stringify(state))
+    const html = renderDesk(followUp)
+    expect(html).toContain("Belege abgleichen")
+    expect(html).toContain('value="24/26"')
+    expect(html).toContain("Morgen")
+    expect(renderDesk()).not.toContain("Belege abgleichen")
+    expect(write).not.toHaveBeenCalled()
+  })
+
+  it("passes the selection with the project and clears it on every ordinary project switch", () => {
+    const target = { project, name: "Post", date: "2026-12-20" }
+    const { setProject } = useWikiStore.getState()
+    setProject(project, target)
+    expect(useWikiStore.getState().projectFollowUp).toEqual(target)
+    setProject(project)
+    expect(useWikiStore.getState().projectFollowUp).toBeUndefined()
+    setProject(project, target)
+    setProject(null)
+    expect(useWikiStore.getState().projectFollowUp).toBeUndefined()
+  })
+
+  it("reports a changed reminder without silently switching to another folder", () => {
+    saved.set(workspaceKey(project), JSON.stringify(createWorkspace("Inbox")))
+    const html = renderDesk({ project, name: "Old", date: "2026-12-20" })
+    expect(html).toContain("Wiedervorlage hat sich geändert")
     expect(write).not.toHaveBeenCalled()
   })
 

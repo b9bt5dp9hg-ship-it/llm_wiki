@@ -3,7 +3,8 @@ import { invoke } from "@tauri-apps/api/core"
 import { ArrowUpRight, BookOpen, ClipboardList, Inbox, LibraryBig, Plus } from "lucide-react"
 import { messages } from "@/components/inbox/inbox-labels"
 import { Button } from "@/components/ui/button"
-import { deskFiles, localDate } from "@/lib/workspace"
+import { deskFiles } from "@/lib/workspace"
+import { useToday } from "./use-today"
 import { useReviewStore } from "@/stores/review-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { WorkspaceContext } from "./workspace-context"
@@ -65,15 +66,7 @@ export function WorkspaceHome() {
     observer.observe(list)
     return () => observer.disconnect()
   }, [desk?.state.active, desk?.state.folders.length])
-  const [today, setToday] = useState(() => localDate(new Date()))
-  useEffect(() => {
-    const now = new Date()
-    const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
-    const update = () => setToday(localDate(new Date()))
-    const timer = window.setTimeout(update, +midnight - +now + 50)
-    window.addEventListener("focus", update)
-    return () => { window.clearTimeout(timer); window.removeEventListener("focus", update) }
-  }, [today])
+  const today = useToday()
   if (!desk || !files) return null
   const { state, save, language, changeLanguage } = desk
   const t = deskLabels[language]

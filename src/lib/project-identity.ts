@@ -41,11 +41,8 @@ function identityPath(projectPath: string): string {
   return `${normalizePath(projectPath)}/.llm-wiki/project.json`
 }
 
-/**
- * Return the project's stable UUID. Generates + writes one on first call
- * for a project that doesn't have `.llm-wiki/project.json` yet.
- */
-async function readExistingProjectId(projectPath: string): Promise<string | null> {
+/** A saved link must never create an identity in a replacement project. */
+export async function readExistingProjectId(projectPath: string): Promise<string | null> {
   try {
     const raw = await readFile(identityPath(projectPath))
     const parsed = JSON.parse(raw) as ProjectIdentity
@@ -58,6 +55,7 @@ async function readExistingProjectId(projectPath: string): Promise<string | null
   return null
 }
 
+/** Create the identity if needed when opening a project directly. */
 export async function ensureProjectId(projectPath: string): Promise<string> {
   const pp = normalizePath(projectPath)
   return withProjectLock(`${pp}\0project-identity`, async () => {

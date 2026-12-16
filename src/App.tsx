@@ -24,6 +24,8 @@ import { DEFAULT_SOURCE_WATCH_CONFIG } from "@/lib/source-watch-config"
 import { useGlobalShortcut } from "@/hooks/use-global-shortcut"
 import { AppLayout } from "@/components/layout/app-layout"
 import { WelcomeScreen } from "@/components/project/welcome-screen"
+import { inboxLanguage } from "@/components/inbox/inbox-labels"
+import type { FollowUp } from "@/lib/follow-ups"
 import { CreateProjectDialog } from "@/components/project/create-project-dialog"
 import type { WikiProject } from "@/types/wiki"
 import { useAppDialog } from "@/stores/app-dialog-store"
@@ -422,7 +424,12 @@ function App() {
     await projectTransition.run(() => loadProject(proj))
   }
 
-  async function loadProject(proj: WikiProject, beforeReset?: () => void, openedSource?: string) {
+  async function loadProject(proj: WikiProject, options: {
+    beforeReset?: () => void
+    openedSource?: string
+    followUp?: FollowUp
+  } = {}) {
+    const { beforeReset, openedSource } = options
     // Flush the OUTGOING project's review/lint/chat state to disk and suspend
     // auto-save before reset empties the stores — otherwise the debounced
     // writers would persist empty arrays back over the old project's pending
@@ -445,7 +452,7 @@ function App() {
       const reviewBaseline = snapshotReviewHydration()
       const lintBaseline = snapshotLintHydration()
 
-      setProject(proj)
+      setProject(proj, options.followUp)
       const projectLlmOverride = await loadProjectLlmOverride(proj.id)
       const llmState = useWikiStore.getState()
       const { resolveProjectLlmConfig } = await import("@/lib/llm-task-routing")
@@ -608,11 +615,11 @@ function App() {
       const previous = useWikiStore.getState().project
       const isActive = () => matches(useWikiStore.getState().project)
       const changeProject = async () => {
-        const validated = await openProject(request.projectPath)
-        if (!matches(validated) || previous !== useWikiStore.getState().project) throw new Error("project_changed")
+        const validated = await openProject(request.projectPath, request.projectId)
+        if (!validated || !matches(validated) || previous !== useWikiStore.getState().project) throw new Error("project_changed")
         assertSaved()
         const openedSource = request.action === "inbox" ? request.paths[0] : undefined
-        await projectTransition.run(() => loadProject(validated, assertSaved, openedSource))
+        await projectTransition.run(() => loadProject(validated, { beforeReset: assertSaved, openedSource }))
       }
       const navigation = () => {
         if (projectTransition.isBusy()) throw new Error("project_busy")
@@ -630,10 +637,21 @@ function App() {
     return () => { void unlisten.then((stop) => stop?.()) }
   }, [loading])
 
-  async function handleSelectRecent(proj: WikiProject) {
+  async function handleSelectRecent(proj: WikiProject, target?: FollowUp) {
+    if (projectTransition.isBusy()) return
     try {
-      const validated = await openProject(proj.path)
-      await handleProjectOpened(validated)
+      await projectTransition.run(async () => {
+        const validated = target
+          ? await openProject(target.project.path, target.project.id)
+          : await openProject(proj.path)
+        if (!validated) {
+          await appDialog.alert({ message: inboxLanguage() === "de"
+            ? "Das Projekt der Wiedervorlage hat sich geändert. Öffne es über die Projektliste."
+            : "The follow-up project has changed. Open it from the project list." })
+          return
+        }
+        await loadProject(validated, { followUp: target })
+      })
     } catch (err) {
       await appDialog.alert({ message: `Failed to open project: ${err}` })
     }

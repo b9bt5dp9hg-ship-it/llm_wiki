@@ -1,9 +1,10 @@
 import { useContext, useEffect, useState } from "react"
-import { Check, Copy, Pencil, Trash2 } from "lucide-react"
+import { Check, Copy, Pencil, Trash2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { changeFolderName, folderHandoff, removeFolder, updateFolder } from "@/lib/workspace"
 import { mergeSteps } from "@/lib/work-steps"
+import { calendarDay } from "@/lib/follow-ups"
 import { useAppDialog } from "@/stores/app-dialog-store"
 import { WorkspaceContext } from "./workspace-context"
 import { deskLabels } from "./workspace-labels"
@@ -95,13 +96,24 @@ export function FolderPanel({ files, open }: WorkspaceFiles) {
             className="block w-full resize-y rounded-lg border border-input bg-background px-2.5 py-2 text-sm font-normal placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring"
             onChange={event => save(updateFolder(state, { next: event.target.value }), { keepDraft: true })} />
         </label>
-        <label className="min-w-0 flex-[1_1_9rem] space-y-1.5 text-xs font-medium">
-          <span className="block">{t.date}</span>
-          <Input type="date" aria-label={t.date} min="0001-01-01" max="9999-12-31" className="w-full font-normal dark:scheme-dark"
-            value={folder.date} onChange={event => {
-              if (event.target.validity.valid) save(updateFolder(state, { date: event.target.value }))
-            }} />
-        </label>
+        <div className="min-w-0 flex-[1_1_13rem] text-xs font-medium">
+          <label className="block space-y-1.5">
+            <span className="block">{t.date}</span>
+            <Input type="date" aria-label={t.date} min="0001-01-01" max="9999-12-31" className="w-full font-normal dark:scheme-dark"
+              value={folder.date} onChange={event => {
+                if (event.target.validity.valid) save(updateFolder(state, { date: event.target.value }))
+              }} />
+          </label>
+          <div className="mt-1 flex flex-wrap items-center gap-x-1 text-muted-foreground">
+            {([[0, t.today], [1, t.tomorrow], [7, t.inWeek]] as const).map(([offset, label]) => (
+              <button type="button" key={offset} className="min-h-7 rounded px-1 hover:bg-muted hover:text-foreground"
+                onClick={() => save(updateFolder(state, { date: calendarDay(new Date(), offset) }))}>{label}</button>
+            ))}
+            {folder.date && <button type="button" title={t.clearDate} aria-label={t.clearDate}
+              className="ml-auto grid size-7 place-items-center rounded hover:bg-muted hover:text-foreground"
+              onClick={() => save(updateFolder(state, { date: "" }))}><X className="size-3.5" /></button>}
+          </div>
+        </div>
       </div>
       <FolderSteps />
       {folder.items.length ? (

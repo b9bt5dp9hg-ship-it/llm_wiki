@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core"
 import type { FileNode, WikiProject } from "@/types/wiki"
-import { ensureProjectId, upsertProjectInfo } from "@/lib/project-identity"
-import { isAbsolutePath } from "@/lib/path-utils"
+import { ensureProjectId, readExistingProjectId, upsertProjectInfo } from "@/lib/project-identity"
+import { isAbsolutePath, normalizePath } from "@/lib/path-utils"
 
 /** Raw shape returned by the Rust commands — id is attached client-side. */
 interface RawProject {
@@ -255,9 +255,15 @@ export async function createProject(
   return { id, name: raw.name, path: raw.path }
 }
 
-export async function openProject(path: string): Promise<WikiProject> {
+export function openProject(path: string): Promise<WikiProject>
+export function openProject(path: string, expectedId: string): Promise<WikiProject | null>
+export async function openProject(path: string, expectedId?: string): Promise<WikiProject | null> {
   const raw = await invoke<RawProject>("open_project", { path })
-  const id = await ensureProjectId(raw.path)
+  // The native command only validates the directory. A saved destination
+  // must still match before we issue an identity or update the registry.
+  if (expectedId !== undefined && normalizePath(raw.path) !== normalizePath(path)) return null
+  const id = expectedId === undefined ? await ensureProjectId(raw.path) : await readExistingProjectId(raw.path)
+  if (!id || (expectedId !== undefined && id !== expectedId)) return null
   await upsertProjectInfo(id, raw.path, raw.name)
   return { id, name: raw.name, path: raw.path }
 }
