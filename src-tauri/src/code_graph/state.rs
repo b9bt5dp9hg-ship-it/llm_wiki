@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
 
+use super::agent_text::{code_terms, format_candidates, format_detail, format_hits, is_source_path};
 use super::cache::GraphCache;
 use super::index::CodeGraphIndex;
 use super::model::{NodeSummary, RepoHit, Resolve};
@@ -22,6 +23,10 @@ pub const MAX_NODES: usize = 400;
 /// Searching all repositories keeps every graph in use, so the cache must hold
 /// more than a typical number of repositories.
 const CACHED_GRAPHS: usize = 8;
+/// Limits of the context for models that cannot call the code tools.
+const CONTEXT_TERMS: usize = 4;
+const CONTEXT_NEIGHBORS: usize = 12;
+const CONTEXT_FILE_SYMBOLS: usize = 15;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Lookup {
@@ -189,5 +194,43 @@ impl CodeGraphState {
             Resolve::Many(nodes) => Ok(Lookup::Ambiguous(nodes)),
             Resolve::NotFound => Err(NOT_FOUND.to_string()),
         }
+    }
+
+    /// What the graphs know about the code names in a question, for models that
+    /// answer in one go and cannot call tools. `None` when it names no known code.
+    pub fn chat_context(&self, question: &str) -> Option<String> {
+        let terms = code_terms(question);
+        if terms.is_empty() {
+            return None;
+        }
+        let repos: Vec<CodeRepo> =
+            self.repos().into_iter().filter(|r| r.graph_path.is_file()).collect();
+        let mut sections = Vec::new();
+        for term in terms.iter().take(CONTEXT_TERMS) {
+            for repo in &repos {
+                let Ok(index) = self.load(repo) else { continue };
+                if is_source_path(term) {
+                    let symbols: Vec<RepoHit> = index
+                        .in_file(term, CONTEXT_FILE_SYMBOLS)
+                        .into_iter()
+                        .map(|node| RepoHit { repo_id: repo.id.clone(), repo_name: repo.name.clone(), node })
+                        .collect();
+                    if !symbols.is_empty() {
+                        sections.push(format!("{term}:\n{}", format_hits(&symbols)));
+                    }
+                    continue;
+                }
+                match index.resolve(term) {
+                    Resolve::One(node) => sections.extend(
+                        index.node(&node.id, CONTEXT_NEIGHBORS).map(|d| format_detail(&repo.name, &d)),
+                    ),
+                    Resolve::Many(nodes) => {
+                        sections.push(format!("repo={} {}", repo.name, format_candidates(term, &nodes)))
+                    }
+                    Resolve::NotFound => {}
+                }
+            }
+        }
+        (!sections.is_empty()).then(|| sections.join("\n\n"))
     }
 }

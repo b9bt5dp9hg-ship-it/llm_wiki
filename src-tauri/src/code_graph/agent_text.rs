@@ -1,6 +1,7 @@
 //! Compact plain text for language models: one symbol per line, always with
 //! its location and the id that the follow-up tools accept.
 use super::model::{NodeDetail, NodeSummary, RepoHit, SubGraph};
+use super::probe::CODE_EXTENSIONS;
 
 const PER_GROUP: usize = 20;
 
@@ -81,4 +82,40 @@ pub fn routing_rules(repos: &[String]) -> String {
          - Everything else goes to wiki.search and wiki.read_page.\n",
         repos.join(", ")
     )
+}
+
+/// Words of a question that can only be code: `quoted`, camelCase, snake_case,
+/// calls with `()` and source file paths. Ordinary prose yields nothing.
+pub fn code_terms(question: &str) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    for (position, part) in question.split('`').enumerate() {
+        let quoted = position % 2 == 1 && question.matches('`').count() > position;
+        for word in part.split_whitespace().filter(|w| !w.contains("://")) {
+            let word = word.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '.');
+            let word = word.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != ')');
+            let word = if word.ends_with("()") { word } else { word.trim_end_matches(')') };
+            let word = word.trim_end_matches(|c: char| !c.is_alphanumeric() && !"_()".contains(c));
+            if word.len() > 1 && (quoted || looks_like_code(word)) && !terms.iter().any(|t| t == word) {
+                terms.push(word.to_string());
+            }
+        }
+    }
+    terms
+}
+
+fn looks_like_code(word: &str) -> bool {
+    if word.ends_with("()") || is_source_path(word) {
+        return true;
+    }
+    let chars: Vec<char> = word.chars().collect();
+    let name = chars.iter().all(|c| c.is_alphanumeric() || *c == '_' || *c == '.');
+    let snake = chars.windows(3).any(|w| w[0].is_alphanumeric() && w[1] == '_' && w[2].is_alphanumeric());
+    let camel = chars.windows(2).any(|w| w[0].is_lowercase() && w[1].is_uppercase());
+    name && (snake || camel)
+}
+
+pub fn is_source_path(word: &str) -> bool {
+    word.rsplit_once('.').is_some_and(|(stem, extension)| {
+        stem.chars().any(char::is_alphanumeric) && CODE_EXTENSIONS.contains(&extension)
+    })
 }

@@ -69,11 +69,20 @@ struct Edge {
     relation: usize,
 }
 
+/// graphify labels functions `name()` and methods `.name()`; people and models
+/// write just the name.
+fn plain_name(label: &str) -> String {
+    let label = label.trim();
+    let label = label.strip_suffix("()").unwrap_or(label);
+    label.strip_prefix('.').unwrap_or(label).to_lowercase()
+}
+
 /// Nodes are stored sorted by id, so a lower node index means a lower id and
 /// "then by id" tie-breaks compare indices.
 pub struct CodeGraphIndex {
     meta: GraphMeta,
     nodes: Vec<NodeSummary>,
+    /// Lowercase names without graphify's call decoration, see `plain_name`.
     lower_labels: Vec<String>,
     lower_files: Vec<String>,
     by_id: HashMap<String, usize>,
@@ -112,7 +121,7 @@ impl CodeGraphIndex {
                 community_names.entry(community).or_insert(name);
             }
             let label = node.label.unwrap_or_else(|| node.id.clone());
-            lower_labels.push(label.to_lowercase());
+            lower_labels.push(plain_name(&label));
             lower_files.push(node.source_file.as_deref().unwrap_or("").to_lowercase());
             by_id.insert(node.id.clone(), index);
             nodes.push(NodeSummary {
@@ -194,7 +203,7 @@ impl CodeGraphIndex {
     /// Like `search`, with the kind of match (0 is the exact name) so that hits
     /// from several graphs can be merged.
     pub fn search_ranked(&self, q: &str, limit: usize) -> Vec<(u8, NodeSummary)> {
-        let q = q.trim().to_lowercase();
+        let q = plain_name(q);
         if q.is_empty() || limit == 0 {
             return Vec::new();
         }
@@ -220,15 +229,37 @@ impl CodeGraphIndex {
             .collect()
     }
 
+    /// Symbols of one source file, given its path or the end of it.
+    pub fn in_file(&self, path: &str, limit: usize) -> Vec<NodeSummary> {
+        let path = path.trim().trim_start_matches("./").to_lowercase();
+        if path.is_empty() {
+            return Vec::new();
+        }
+        let mut found: Vec<usize> = (0..self.nodes.len())
+            .filter(|&i| {
+                self.lower_files[i]
+                    .strip_suffix(&path)
+                    .is_some_and(|folder| folder.is_empty() || folder.ends_with('/'))
+            })
+            .collect();
+        found.sort_unstable_by_key(|&i| self.rank(i));
+        found.into_iter().take(limit).map(|i| self.nodes[i].clone()).collect()
+    }
+
     /// An exact id wins; otherwise the case-insensitive exact name decides.
     pub fn resolve(&self, id_or_label: &str) -> Resolve {
         if let Some(&index) = self.by_id.get(id_or_label) {
             return Resolve::One(self.nodes[index].clone());
         }
-        let q = id_or_label.trim().to_lowercase();
+        let q = plain_name(id_or_label);
         let mut matches: Vec<usize> = (0..self.nodes.len())
             .filter(|&i| !q.is_empty() && self.lower_labels[i] == q)
             .collect();
+        // Written out exactly as in the graph, `.save()` means the method only.
+        let written = id_or_label.trim();
+        if matches.iter().filter(|&&i| self.nodes[i].label == written).count() == 1 {
+            matches.retain(|&i| self.nodes[i].label == written);
+        }
         matches.sort_unstable_by_key(|&i| self.rank(i));
         match matches.len() {
             0 => Resolve::NotFound,
