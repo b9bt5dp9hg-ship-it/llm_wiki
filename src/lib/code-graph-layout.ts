@@ -6,6 +6,7 @@ import type { NodeSummary, Overview, SubGraph } from "@/commands/code-graph"
 const MAX_LABEL = 44
 /** Side length the node sizes are meant for. */
 const CANVAS = 800
+const MAX_STRETCH = 1.8
 
 const shorten = (text: string) => (text.length > MAX_LABEL ? `${text.slice(0, MAX_LABEL - 1).trimEnd()}…` : text)
 
@@ -72,7 +73,7 @@ export function buildSubgraph(sub: SubGraph, options: { highlight?: string[] } =
         [...new Set([...(relations ?? []), relation])])
     } else {
       const highlighted = path.has(`${source}\n${target}`) || path.has(`${target}\n${source}`)
-      graph.addEdge(source, target, { size: highlighted ? 3 : 1.2, relations: [relation], highlighted })
+      graph.addEdge(source, target, { size: highlighted ? 3 : 1.5, relations: [relation], highlighted })
     }
   }
   return graph
@@ -102,8 +103,11 @@ function separate(graph: Graph, ids: string[]): void {
   const xs = at.map((node) => node.x)
   const ys = at.map((node) => node.y)
   const [left, top] = [Math.min(...xs), Math.min(...ys)]
-  const scale = CANVAS / Math.max(Math.max(...xs) - left, Math.max(...ys) - top, 1e-9)
-  const points = at.map(({ x, y, size }) => ({ x: (x - left) * scale, y: (y - top) * scale, size }))
+  const [width, height] = [Math.max(...xs) - left, Math.max(...ys) - top]
+  const scale = CANVAS / Math.max(width, height, 1e-9)
+  // Long narrow pictures waste the window, so the short side grows a little.
+  const [wide, high] = [Math.min(MAX_STRETCH, height / width || 1), Math.min(MAX_STRETCH, width / height || 1)].map((by) => Math.max(1, by) * scale)
+  const points = at.map(({ x, y, size }) => ({ x: (x - left) * wide, y: (y - top) * high, size }))
   const gap = Math.min(34, (CANVAS * 0.5) / Math.sqrt(ids.length))
   for (let round = 0; round < 80; round++) {
     let moved = false

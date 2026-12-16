@@ -24,7 +24,7 @@ export function RepoSummary({ repo, overview }: { repo: CodeRepo; overview: Over
     )
     if (overview.meta.skippedEdges > 0) rows.push([t.skipped, number.format(overview.meta.skippedEdges)])
   }
-  rows.push([t.commit, shortCommit(repo.builtAtCommit)])
+  if (repo.hasGraph) rows.push([t.commit, shortCommit(repo.builtAtCommit)])
   if (repo.graphModified) {
     const built = new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "short" })
     rows.push([t.built, built.format(new Date(repo.graphModified))])
@@ -33,14 +33,14 @@ export function RepoSummary({ repo, overview }: { repo: CodeRepo; overview: Over
     <div className="h-full overflow-y-auto p-4">
       <h2 className="truncate text-base font-semibold" title={repo.name}>{repo.name}</h2>
       <p className="mt-0.5 text-xs break-all text-muted-foreground">{repo.root}</p>
-      <dl className="mt-4 divide-y border-y text-sm">
+      {rows.length > 0 && <dl className="mt-4 divide-y border-y text-sm">
         {rows.map(([name, value]) => (
           <div key={name} className="flex items-baseline justify-between gap-3 py-2">
             <dt className="text-muted-foreground">{name}</dt><dd className="text-right tabular-nums">{value}</dd>
           </div>
         ))}
-      </dl>
-      <p className="mt-4 text-xs leading-relaxed text-muted-foreground">{t.summaryHint}</p>
+      </dl>}
+      {repo.hasGraph && <p className="mt-4 text-xs leading-relaxed text-muted-foreground">{t.summaryHint}</p>}
     </div>
   )
 }

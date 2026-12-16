@@ -32,9 +32,9 @@ export function CodeGraphCanvas(props: CodeGraphCanvasProps) {
     labelSize: 12,
     labelWeight: "500",
     // Labels that would overlap are left out while drawing; zooming in shows more.
-    labelDensity: 2,
-    labelGridCellSize: 90,
-    labelRenderedSizeThreshold: 4,
+    // Every node is handed over; the drawing decides which labels fit.
+    labelDensity: 1000,
+    labelRenderedSizeThreshold: 0,
     minCameraRatio: 0.05,
     maxCameraRatio: 3,
     stagePadding: 60,
@@ -43,13 +43,13 @@ export function CodeGraphCanvas(props: CodeGraphCanvasProps) {
   return (
     // Sigma cannot change its edge programs later, so each kind of graph gets its own.
     <SigmaContainer key={props.graph.type} style={{ width: "100%", height: "100%", background: "transparent" }} settings={settings}>
-      <Content {...props} dark={dark} onFrame={drawing.reset} />
+      <Content {...props} dark={dark} drawing={drawing} />
       <ZoomButtons />
     </SigmaContainer>
   )
 }
 
-function Content({ graph, viewKey, selectedId, onSelect, onOpen, dark, onFrame }: CodeGraphCanvasProps & { dark: boolean; onFrame: () => void }) {
+function Content({ graph, viewKey, selectedId, onSelect, onOpen, dark, drawing }: CodeGraphCanvasProps & { dark: boolean; drawing: ReturnType<typeof createGraphDrawing> }) {
   const sigma = useSigma()
   const load = useLoadGraph()
   const register = useRegisterEvents()
@@ -59,9 +59,14 @@ function Content({ graph, viewKey, selectedId, onSelect, onOpen, dark, onFrame }
   useEffect(() => { actions.current = { onSelect, onOpen } })
 
   useEffect(() => {
-    sigma.on("beforeRender", onFrame)
-    return () => { sigma.off("beforeRender", onFrame) }
-  }, [sigma, onFrame])
+    sigma.on("beforeRender", drawing.startFrame)
+    sigma.on("afterRender", drawing.endFrame)
+    sigma.refresh()
+    return () => {
+      sigma.off("beforeRender", drawing.startFrame)
+      sigma.off("afterRender", drawing.endFrame)
+    }
+  }, [sigma, drawing])
 
   useEffect(() => {
     // The reducers below belong to the previous graph and run while this one loads.
@@ -92,17 +97,20 @@ function Content({ graph, viewKey, selectedId, onSelect, onOpen, dark, onFrame }
   useEffect(() => {
     const palette = graphThemePalette(dark, "classic")
     const has = (id: string | null): id is string => id !== null && graph.hasNode(id)
-    const center = has(hovered) ? hovered : has(selectedId) ? selectedId : null
+    const selected = has(selectedId) ? selectedId : null
+    // The whole view is already about a highlighted node, so nothing steps back for it.
+    const center = has(hovered) ? hovered : selected !== null && !graph.getNodeAttribute(selected, "highlighted") ? selected : null
     const near = center === null ? null : new Set([center, ...graph.neighbors(center)])
+    const plainEdge = dark ? "#56647c" : "#a9b4c4"
     const nearEdge = dark ? "#8b9bb4" : "#64748b"
     sigma.setSetting("nodeReducer", (node, data) => {
         const color = data.highlighted ? palette.activeEdge : communityColor(data.community ?? -1, dark)
         if (near && !near.has(node)) return { ...data, color: palette.mutedNodeMixTarget, label: null, zIndex: 0 }
-        return { ...data, color, zIndex: node === center ? 2 : 1, highlighted: node === center, forceLabel: node === center || data.highlighted }
+        return { ...data, color, zIndex: node === center ? 2 : 1, highlighted: node === center || node === selected, forceLabel: node === center || data.highlighted }
     })
     sigma.setSetting("edgeReducer", (edge, data) => {
         if (data.highlighted) return { ...data, color: palette.activeEdge, zIndex: 2 }
-        if (center === null) return { ...data, color: palette.defaultEdge }
+        if (center === null) return { ...data, color: graph.type === "directed" ? plainEdge : palette.defaultEdge }
         return graph.hasExtremity(edge, center)
           ? { ...data, color: nearEdge, zIndex: 1 }
           : { ...data, color: palette.dimmedEdge, zIndex: 0 }
