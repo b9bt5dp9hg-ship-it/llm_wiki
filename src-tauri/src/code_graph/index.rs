@@ -188,6 +188,12 @@ impl CodeGraphIndex {
     /// Exact name, then name prefix, then name contains, then file path
     /// contains; ties by degree (descending), then id.
     pub fn search(&self, q: &str, limit: usize) -> Vec<NodeSummary> {
+        self.search_ranked(q, limit).into_iter().map(|(_, node)| node).collect()
+    }
+
+    /// Like `search`, with the kind of match (0 is the exact name) so that hits
+    /// from several graphs can be merged.
+    pub fn search_ranked(&self, q: &str, limit: usize) -> Vec<(u8, NodeSummary)> {
         let q = q.trim().to_lowercase();
         if q.is_empty() || limit == 0 {
             return Vec::new();
@@ -210,7 +216,7 @@ impl CodeGraphIndex {
         hits.sort_unstable();
         hits.into_iter()
             .take(limit)
-            .map(|(_, _, index)| self.nodes[index].clone())
+            .map(|(tier, _, index)| (tier, self.nodes[index].clone()))
             .collect()
     }
 
