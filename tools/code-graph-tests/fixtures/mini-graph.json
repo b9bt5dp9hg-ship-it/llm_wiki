@@ -1,0 +1,35 @@
+{
+  "directed": false,
+  "multigraph": false,
+  "graph": {},
+  "nodes": [
+    {"id": "f_app", "label": "app.ts", "file_type": "code", "source_file": "client/app.ts", "source_location": "L1", "community": 0, "community_name": "Client"},
+    {"id": "app_main", "label": "main", "file_type": "code", "source_file": "client/app.ts", "source_location": "L10", "community": 0, "community_name": "Client"},
+    {"id": "app_update", "label": "update", "file_type": "code", "source_file": "client/app.ts", "source_location": "L40", "community": 0, "community_name": "Client"},
+    {"id": "f_store", "label": "store.ts", "file_type": "code", "source_file": "client/store.ts", "source_location": "L1", "community": 0, "community_name": "Client"},
+    {"id": "store_save", "label": "saveState", "file_type": "code", "source_file": "client/store.ts", "source_location": "L5", "community": 0, "community_name": "Client"},
+    {"id": "lonely", "label": "unused", "file_type": "code", "source_file": "client/old.ts", "source_location": "L2", "community": 0, "community_name": "Client"},
+    {"id": "f_server", "label": "server.ts", "file_type": "code", "source_file": "server/server.ts", "source_location": "L1", "community": 1, "community_name": "Server"},
+    {"id": "srv_handle", "label": "handleRequest", "file_type": "code", "source_file": "server/server.ts", "source_location": "L20", "community": 1, "community_name": "Server"},
+    {"id": "srv_update", "label": "update", "file_type": "code", "source_file": "server/db.ts", "source_location": "L7", "community": 1, "community_name": "Server"},
+    {"id": "srv_verify", "label": "verifyPurchase", "file_type": "code", "source_file": "server/verify.ts", "source_location": "L3", "community": 1, "community_name": "Server"},
+    {"id": "doc_readme", "label": "README", "file_type": "document", "source_file": "README.md", "source_location": "L1", "community": 2, "community_name": "Doku"},
+    {"id": "concept_sync", "label": "Sync-Konzept", "file_type": "concept", "source_file": null, "source_location": null, "community": 2, "community_name": "Doku"}
+  ],
+  "links": [
+    {"source": "f_app", "target": "app_main", "relation": "contains", "confidence": "EXTRACTED"},
+    {"source": "f_app", "target": "app_update", "relation": "contains", "confidence": "EXTRACTED"},
+    {"source": "f_store", "target": "store_save", "relation": "contains", "confidence": "EXTRACTED"},
+    {"source": "f_server", "target": "srv_handle", "relation": "contains", "confidence": "EXTRACTED"},
+    {"source": "app_main", "target": "app_update", "relation": "calls", "confidence": "EXTRACTED"},
+    {"source": "app_update", "target": "store_save", "relation": "calls", "confidence": "EXTRACTED"},
+    {"source": "f_app", "target": "f_store", "relation": "imports", "confidence": "EXTRACTED"},
+    {"source": "app_update", "target": "srv_handle", "relation": "references", "confidence": "INFERRED"},
+    {"source": "srv_handle", "target": "srv_verify", "relation": "calls", "confidence": "EXTRACTED"},
+    {"source": "srv_handle", "target": "srv_update", "relation": "calls", "confidence": "EXTRACTED"},
+    {"source": "doc_readme", "target": "concept_sync", "relation": "references", "confidence": "INFERRED"},
+    {"source": "concept_sync", "target": "srv_handle", "relation": "references", "confidence": "INFERRED"}
+  ],
+  "hyperedges": [],
+  "built_at_commit": "abc1234"
+}
