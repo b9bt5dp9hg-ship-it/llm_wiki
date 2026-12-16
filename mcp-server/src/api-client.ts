@@ -401,6 +401,21 @@ export class LlmWikiApiClient {
     }
   }
 
+  async codeRepos(): Promise<Record<string, unknown>[]> {
+    const json = await this.request("/code/repos")
+    return Array.isArray(json.repos) ? json.repos.map((repo) => requireObject(repo, "code repository")) : []
+  }
+
+  async codeSearch(query: string, options: { repo?: string; topK?: number } = {}): Promise<string> {
+    const json = await this.request("/code/search", { body: { query, repo: options.repo, topK: options.topK } })
+    return String(json.text ?? "")
+  }
+
+  async codeQuery(repo: string, action: "node" | "path" | "dependents", body: Record<string, unknown>): Promise<string> {
+    const json = await this.request(`/code/${encodeURIComponent(repo)}/${action}`, { body })
+    return String(json.text ?? "")
+  }
+
   private async request(path: string, options: { method?: "GET" | "POST"; body?: unknown; auth?: boolean; pageEmbedding?: boolean } = {}): Promise<Record<string, unknown>> {
     const url = `${this.baseUrl}${apiPath(path)}`
     const headers: Record<string, string> = { Accept: "application/json" }

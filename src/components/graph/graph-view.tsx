@@ -61,7 +61,7 @@ type GraphPreview = {
   content: string
 }
 
-function graphThemePalette(isDark: boolean, visualStyle: GraphVisualStyle): GraphThemePalette {
+export function graphThemePalette(isDark: boolean, visualStyle: GraphVisualStyle): GraphThemePalette {
   if (visualStyle === "neural-night") {
     return {
       canvasBackground: NEURAL_NIGHT_BACKGROUND,
@@ -126,7 +126,7 @@ function drawRoundedRect(
   context.closePath()
 }
 
-function createGraphNodeHoverRenderer(palette: GraphThemePalette): NodeHoverDrawingFunction {
+export function createGraphNodeHoverRenderer(palette: GraphThemePalette): NodeHoverDrawingFunction {
   return (context, data, settings) => {
     const label = typeof data.label === "string" ? data.label : ""
     const labelSize = settings.labelSize
@@ -174,7 +174,7 @@ function createGraphNodeHoverRenderer(palette: GraphThemePalette): NodeHoverDraw
   }
 }
 
-function useResolvedDarkMode(): boolean {
+export function useResolvedDarkMode(): boolean {
   const [isDark, setIsDark] = useState(() => document.documentElement.classList.contains("dark"))
 
   useEffect(() => {

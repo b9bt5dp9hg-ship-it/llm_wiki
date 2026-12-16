@@ -6,7 +6,11 @@ import { Input } from "@/components/ui/input"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { useWikiStore } from "@/stores/wiki-store"
+import { addCodeRepo, probeFolder } from "@/commands/code-graph"
 import { listDirectory, openPathInProject, readFile } from "@/commands/fs"
+import { useCodeLabels } from "@/components/code/code-labels"
+import { routeImportedFolder } from "@/lib/code-routing"
+import { useCodeStore } from "@/stores/code-store"
 import type { FileNode } from "@/types/wiki"
 import { useTranslation } from "react-i18next"
 import { useAppDialog } from "@/stores/app-dialog-store"
@@ -56,6 +60,8 @@ export function SourcesView() {
   const [urlResults, setUrlResults] = useState<UrlImportResult[]>([])
   const [importOutcome, setImportOutcome] = useState<ImportOutcome | null>(null)
   const [showAllImportSkips, setShowAllImportSkips] = useState(false)
+  const [routedRepo, setRoutedRepo] = useState<string | null>(null)
+  const { t: codeText } = useCodeLabels()
   const [ingestedIdentities, setIngestedIdentities] = useState<string[]>([])
   const [queueSnapshot, setQueueSnapshot] = useState<IngestTask[]>(() => [...getQueue()])
   const [sourceQuery, setSourceQuery] = useState("")
@@ -234,7 +240,13 @@ export function SourcesView() {
     setImporting(true)
     setImportOutcome(null)
     setShowAllImportSkips(false)
+    setRoutedRepo(null)
     try {
+      const probe = await probeFolder(selected).catch(() => null)
+      if (probe && routeImportedFolder(probe) === "code") {
+        setRoutedRepo((await addCodeRepo(selected)).id)
+        return
+      }
       const result = await importSourceFolder(project, selected, llmConfig, sourceWatchConfig)
       setImportOutcome(summarizeImportOutcome(result, null))
       await loadSources()
@@ -489,6 +501,25 @@ export function SourcesView() {
               defaultValue: "Failed to refresh sources: {{error}}",
               error: refreshError,
             })}
+          </div>
+        )}
+        {routedRepo && (
+          <div role="status" className="mx-4 mt-3 flex items-start gap-2 rounded-md border bg-accent/50 px-3 py-2 text-xs">
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <p>{codeText.routedToCode}</p>
+              <Button size="xs" variant="outline" onClick={() => {
+                useCodeStore.getState().selectRepo(routedRepo)
+                useWikiStore.getState().setActiveView("code")
+              }}>{codeText.showCode}</Button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRoutedRepo(null)}
+              className="shrink-0 rounded p-0.5 hover:bg-accent"
+              aria-label={t("common.dismiss", { defaultValue: "Dismiss" })}
+            >
+              <X className="h-3 w-3" />
+            </button>
           </div>
         )}
         {importOutcome && (

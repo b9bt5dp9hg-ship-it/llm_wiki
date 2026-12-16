@@ -1,0 +1,102 @@
+import Graph from "graphology"
+import forceAtlas2 from "graphology-layout-forceatlas2"
+import { fileName } from "@/lib/code-routing"
+import type { NodeSummary, Overview, SubGraph } from "@/commands/code-graph"
+
+const MAX_LABEL = 44
+
+const shorten = (text: string) => (text.length > MAX_LABEL ? `${text.slice(0, MAX_LABEL - 1).trimEnd()}…` : text)
+
+/** Neighboring ids get clearly different hues (golden angle). */
+export function communityColor(id: number, dark: boolean): string {
+  const hue = (id * 137.508 + 210) % 360
+  const saturation = dark ? 0.62 : 0.58
+  // Vary the lightness a little as well: there are more areas than hues.
+  const lightness = (dark ? 0.66 : 0.52) + ((id % 3) - 1) * 0.05
+  const a = saturation * Math.min(lightness, 1 - lightness)
+  const channel = (n: number) => {
+    const k = (n + hue / 30) % 12
+    return Math.round(255 * (lightness - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))).toString(16).padStart(2, "0")
+  }
+  return `#${channel(0)}${channel(8)}${channel(4)}`
+}
+
+/** File names for symbols whose label occurs more than once. */
+export function labelSuffixes(nodes: NodeSummary[]): Map<string, string> {
+  const count = new Map<string, number>()
+  for (const node of nodes) count.set(node.label, (count.get(node.label) ?? 0) + 1)
+  return new Map(nodes
+    .filter((node) => node.file && (count.get(node.label) ?? 0) > 1)
+    .map((node) => [node.id, fileName(node.file!)]))
+}
+
+export function buildOverview(overview: Overview, max: number): Graph {
+  const graph = new Graph({ type: "undirected", multi: false })
+  const shown = [...overview.communities].sort((a, b) => b.size - a.size || a.id - b.id).slice(0, max)
+  const largest = Math.max(1, ...shown.map((area) => area.size))
+  for (const area of shown.sort((a, b) => a.id - b.id)) {
+    graph.addNode(`c:${area.id}`, {
+      label: shorten(area.name), size: 5 + 19 * Math.sqrt(area.size / largest), community: area.id, highlighted: false,
+    })
+  }
+  const heaviest = Math.max(1, ...overview.links.map((link) => link.weight))
+  for (const { a, b, weight } of overview.links) {
+    if (!graph.hasNode(`c:${a}`) || !graph.hasNode(`c:${b}`)) continue
+    graph.addEdge(`c:${a}`, `c:${b}`, { size: 0.8 + 3.2 * Math.sqrt(weight / heaviest), weight, relations: [], highlighted: false })
+  }
+  return graph
+}
+
+export function buildSubgraph(sub: SubGraph, options: { highlight?: string[] } = {}): Graph {
+  const graph = new Graph({ type: "directed", multi: false })
+  const suffixes = labelSuffixes(sub.nodes)
+  // The layout depends on the order, so it must not depend on the answer's order.
+  for (const node of [...sub.nodes].sort((a, b) => (a.id < b.id ? -1 : 1))) {
+    const suffix = suffixes.get(node.id)
+    graph.mergeNode(node.id, {
+      label: shorten(node.label) + (suffix ? ` · ${suffix}` : ""),
+      size: 4 + Math.min(9, Math.sqrt(node.degree) * 1.2),
+      community: node.community, kind: node.kind, degree: node.degree,
+      highlighted: options.highlight?.includes(node.id) ?? false,
+    })
+  }
+  const path = new Set(options.highlight?.slice(1).map((id, i) => `${options.highlight![i]}\n${id}`))
+  for (const { source, target, relation } of [...sub.edges].sort((a, b) =>
+    a.source.localeCompare(b.source) || a.target.localeCompare(b.target) || a.relation.localeCompare(b.relation))) {
+    if (source === target || !graph.hasNode(source) || !graph.hasNode(target)) continue
+    const known = graph.edge(source, target)
+    if (known) {
+      graph.updateEdgeAttribute(known, "relations", (relations: string[] | undefined) =>
+        [...new Set([...(relations ?? []), relation])])
+    } else {
+      const highlighted = path.has(`${source}\n${target}`) || path.has(`${target}\n${source}`)
+      graph.addEdge(source, target, { size: highlighted ? 3 : 1.2, relations: [relation], highlighted })
+    }
+  }
+  return graph
+}
+
+/** Same graph and seed, same picture. */
+export function layoutGraph(graph: Graph, seed: number): void {
+  const ids = graph.nodes().sort()
+  ids.forEach((id, i) => {
+    const angle = (2 * Math.PI * (i + (seed % 97) / 97)) / ids.length
+    graph.mergeNodeAttributes(id, { x: 100 * Math.cos(angle), y: 100 * Math.sin(angle) })
+  })
+  if (graph.order < 3 || graph.size === 0) return
+  forceAtlas2.assign(graph, {
+    iterations: graph.order > 400 ? 60 : 120,
+    settings: {
+      ...forceAtlas2.inferSettings(graph),
+      gravity: 1.2, scalingRatio: 12, strongGravityMode: false, linLogMode: false, barnesHutOptimize: graph.order > 150,
+      // Larger nodes keep their distance, which also makes room for labels.
+      adjustSizes: graph.order <= 150,
+    },
+  })
+}
+
+/** A path reads from top to bottom, with room for the labels beside it. */
+export function layoutPath(graph: Graph, ids: string[], directed: boolean): void {
+  ids.forEach((id, i) => graph.mergeNodeAttributes(id, { x: 0, y: -i }))
+  if (!directed) graph.forEachEdge((edge) => graph.setEdgeAttribute(edge, "type", "line"))
+}

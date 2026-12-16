@@ -21,6 +21,7 @@ import {
 import { VERSION } from "./version.js"
 import { McpProjectBinding, withActiveProject } from "./project-binding.js"
 import { EmbeddingJobStore } from "./embedding-jobs.js"
+import { CODE_TOOLS, callCodeTool, isCodeTool } from "./code-tools.js"
 import {
   buildGraphOffline,
   findOfflineProject,
@@ -228,6 +229,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         additionalProperties: false,
       },
     },
+    ...CODE_TOOLS,
   ],
 }))
 
@@ -251,7 +253,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             desktopApp: "unreachable",
             offlineProjectPath: projectPath,
             offlineTools: ["llm_wiki_files", "llm_wiki_read_file", "llm_wiki_graph", "llm_wiki_reviews", "llm_wiki_search", "llm_wiki_projects"],
-            appOnlyTools: ["llm_wiki_chat", "llm_wiki_rescan_sources"],
+            appOnlyTools: ["llm_wiki_chat", "llm_wiki_rescan_sources", ...CODE_TOOLS.map((tool) => tool.name)],
             sessionProject: projectBinding.project,
           }, null, 2))
         }
@@ -434,6 +436,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         return textResult(withActiveProject(JSON.stringify(result, null, 2), scope.project, scope.id))
       }
       default:
+        if (isCodeTool(request.params.name)) {
+          await assertMcpEnabled()
+          return textResult(await callCodeTool(client, request.params.name, args))
+        }
         throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${request.params.name}`)
     }
   } catch (err) {

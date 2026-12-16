@@ -1,6 +1,6 @@
 import { expect, it } from "vitest"
 import type { CodeRepo, NodeSummary } from "@/commands/code-graph"
-import { breadcrumb, errorText, groupTitle, locationOf, relationLabel, repoBadge, shortCommit } from "./code-view-model"
+import { breadcrumb, errorText, locationOf, mergeRelations, relationLabel, repoBadge, shortCommit } from "./code-view-model"
 
 const st = (change: Partial<CodeRepo>): CodeRepo => ({
   id: "one", name: "One", root: "/Shelf/One", graphPath: "/Shelf/One/graphify-out/graph.json", exists: true, hasGraph: true,
@@ -24,14 +24,22 @@ it("labels relations by direction", () => {
   expect(relationLabel("calls", "in", "de")).toBe("Aufgerufen von")
   expect(relationLabel("imports", "out", "de")).toBe("Importiert")
   expect(relationLabel("contains", "in", "de")).toBe("Enthalten in")
-  expect(relationLabel("imports_from", "in", "en")).toBe("Imported from by")
+  expect(relationLabel("imports_from", "in", "en")).toBe("Imported by")
   expect(relationLabel("uses", "out", "de")).toBe("uses")
   expect(relationLabel("rare_thing", "in", "en")).toBe("rare thing (incoming)")
 })
 
-it("says how many members of a group are not listed", () => {
-  expect(groupTitle({ relation: "calls", direction: "in", total: 3, nodes: [node({}), node({}), node({})] }, "de")).toBe("Aufgerufen von · 3")
-  expect(groupTitle({ relation: "calls", direction: "in", total: 80, nodes: [node({})] }, "de")).toBe("Aufgerufen von · 1 von 80")
+it("merges relations that read the same and counts what is not listed", () => {
+  const groups = mergeRelations([
+    { relation: "contains", direction: "in", total: 1, nodes: [node({ id: "f" })] },
+    { relation: "imports", direction: "in", total: 2, nodes: [node({ id: "a" }), node({ id: "b" })] },
+    { relation: "imports_from", direction: "in", total: 80, nodes: [node({ id: "b" }), node({ id: "c" })] },
+    { relation: "calls", direction: "in", total: 1, nodes: [node({ id: "d" })] },
+  ], "de")
+  // Structure comes last: callers are what people look for.
+  expect(groups.map((g) => [g.title, g.nodes.map((n) => n.id).join(""), g.total])).toEqual([
+    ["Aufgerufen von", "d", 1], ["Importiert von", "abc", 81], ["Enthalten in", "f", 1],
+  ])
 })
 
 it("builds breadcrumbs", () => {

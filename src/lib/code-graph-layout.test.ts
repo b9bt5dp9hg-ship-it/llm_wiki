@@ -1,6 +1,6 @@
 import { expect, it } from "vitest"
 import type { NodeSummary, Overview, SubGraph } from "@/commands/code-graph"
-import { buildOverview, buildSubgraph, communityColor, labelSuffixes, layoutGraph } from "./code-graph-layout"
+import { buildOverview, buildSubgraph, communityColor, labelSuffixes, layoutGraph, layoutPath } from "./code-graph-layout"
 
 const node = (id: string, change: Partial<NodeSummary> = {}): NodeSummary => ({
   id, label: id, kind: "code", file: `${id}.ts`, line: 1, community: 0, degree: 1, ...change,
@@ -72,4 +72,11 @@ it("colors communities stably", () => {
 it("tells symbols with the same name apart by file", () => {
   const same = [node("a", { label: "update()", file: "client/app.ts" }), node("b", { label: "update()", file: "server/db.ts" }), node("c", { label: "main()" })]
   expect([...labelSuffixes(same)]).toEqual([["a", "app.ts"], ["b", "db.ts"]])
+})
+
+it("stacks a path and draws no arrows when the direction was ignored", () => {
+  const g = buildSubgraph(chain4, { highlight: ["a", "b", "c", "d"] })
+  layoutPath(g, ["a", "b", "c", "d"], false)
+  expect(["a", "b", "c", "d"].map((n) => g.getNodeAttribute(n, "y"))).toEqual([-0, -1, -2, -3])
+  expect(g.edges().every((edge) => g.getEdgeAttribute(edge, "type") === "line")).toBe(true)
 })

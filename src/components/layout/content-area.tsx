@@ -8,6 +8,7 @@ import { ReviewView } from "@/components/review/review-view"
 import { LintView } from "@/components/lint/lint-view"
 import { SearchView } from "@/components/search/search-view"
 import { GraphView } from "@/components/graph/graph-view"
+import { CodeView } from "@/components/code/code-view"
 import { InboxView } from "@/components/inbox/inbox-view"
 import { PreviewPanel } from "./preview-panel"
 
@@ -66,6 +67,8 @@ function ActiveContent({
       return <SearchView />
     case "graph":
       return <GraphView />
+    case "code":
+      return <CodeView />
     default:
       return <PreviewPanel />
   }
