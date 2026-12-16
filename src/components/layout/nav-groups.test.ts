@@ -1,0 +1,13 @@
+import { expect, it } from "vitest"
+import { getAppLayoutVisibility } from "./app-layout-visibility"
+import { NAV_GROUPS } from "./nav-groups"
+
+it("lists every main view once and keeps code apart", () => {
+  const flat = NAV_GROUPS.flat()
+  expect(new Set(flat).size).toBe(flat.length)
+  expect(NAV_GROUPS.at(-1)).toEqual(["code"])
+  expect(flat).toEqual(["chat", "wiki", "inbox", "sources", "search", "graph", "lint", "review", "code"])
+})
+
+it("gives the code area the whole window instead of the wiki side panels", () =>
+  expect(getAppLayoutVisibility("code", true)).toEqual({ showLeftPanel: false, hasRightPanel: false }))
