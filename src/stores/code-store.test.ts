@@ -88,10 +88,8 @@ it("tracks updates and reloads when done", () => {
   expect(state().updates.one).toEqual({ phase: "running", jobId: "j", message: "reading" })
   state().applyUpdateEvent({ repoId: "one", phase: "failed", message: "x" })
   expect(state().updates.one.phase).toBe("failed")
-  const before = state().graphVersion
   state().applyUpdateEvent({ repoId: "one", phase: "done" })
   expect(state().updates.one).toBeUndefined()
-  expect(state().graphVersion).toBe(before + 1)
   expect(invoke).toHaveBeenCalledWith("code_repos_list")
 })
 
@@ -107,4 +105,25 @@ it("opens a node from elsewhere in the app", () => {
   expect(state().selectedRepoId).toBe("two")
   expect(state().focus).toEqual({ kind: "node", id: "n1" })
   expect(state().selectedNodeId).toBe("n1")
+})
+
+it("shows the area instead of the old symbol after choosing one", () => {
+  state().showNode("n1")
+  state().setFocus({ kind: "community", id: 3 })
+  expect(state().selectedNodeId).toBeNull()
+  state().back()
+  expect([state().focus.kind, state().selectedNodeId]).toEqual(["node", "n1"])
+  state().setFocus({ kind: "dependents", id: "n1" })
+  expect(state().selectedNodeId).toBe("n1")
+})
+
+it("ignores an older repository list that arrives late", async () => {
+  let late: (repos: unknown) => void = () => {}
+  invoke.mockImplementationOnce(() => new Promise((resolve) => { late = resolve }))
+  const older = state().loadRepos()
+  invokeReturns([repo("one", true), repo("new", true)])
+  await state().loadRepos()
+  late([repo("one", true)])
+  await older
+  expect(state().repos.map((r) => r.id)).toEqual(["one", "new"])
 })

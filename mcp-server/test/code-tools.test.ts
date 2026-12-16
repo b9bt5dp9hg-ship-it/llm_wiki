@@ -41,12 +41,13 @@ test("addresses one repository by encoded name", async () => {
 })
 
 test("lists repositories with the state of their graph", async () => {
-  const { client } = clientAnswering({ ok: true, repos: [
+  const { client, calls } = clientAnswering({ ok: true, repos: [
     { id: "one", name: "One", exists: true, hasGraph: true, fresh: false, builtAtCommit: "0123456789abcdef" },
     { id: "two", name: "Two", exists: true, hasGraph: false, fresh: null, builtAtCommit: null },
     { id: "gone", name: "Gone", exists: false, hasGraph: false, fresh: null },
   ] })
   const lines = (await callCodeTool(client, "llm_wiki_code_repos", {})).split("\n")
+  assert.equal(calls[0]?.url, "http://localhost:19828/api/v1/code")
   assert.deepEqual(lines, [
     "- One (id: one): graph of commit 01234567, older than the repository",
     "- Two (id: two): no code graph yet",

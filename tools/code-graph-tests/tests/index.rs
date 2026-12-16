@@ -160,3 +160,9 @@ fn names_match_without_call_decoration() {
     assert_eq!(ids(&g.search("verifyPurchase", 5)), ["f", "g"]);
     assert!(g.search("()", 5).is_empty());
 }
+
+#[test]
+fn areas_without_a_name_get_a_neutral_one() {
+    let g = CodeGraphIndex::from_json_bytes(br#"{"nodes":[{"id":"a","label":"a","community":7}],"links":[]}"#).unwrap();
+    assert_eq!(g.overview(5).communities[0].name, "#7");
+}

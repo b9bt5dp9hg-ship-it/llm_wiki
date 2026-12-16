@@ -27,11 +27,14 @@ fn keeps_last_good_index_on_parse_error() {
     assert_eq!(c.get(&r).unwrap().meta().node_count, 12);
     fs::write(&r.graph_path, "{\"nodes\": [").unwrap();
     assert_eq!(c.get(&r).unwrap().meta().node_count, 12);
-    assert!(c.last_error(&r.id).is_some());
+    assert!(c.last_error(&r).is_some());
+    fs::write(&r.graph_path, "{\"nodes\": [{").unwrap();
+    assert!(c.last_error(&r).is_none(), "a newer version has not failed yet");
+    assert_eq!(c.get(&r).unwrap().meta().node_count, 12);
     assert!(matches!(GraphCache::new(3).get(&r), Err(CodeGraphError::Parse(_))));
     fs::write(&r.graph_path, MINI).unwrap();
     assert_eq!(c.get(&r).unwrap().meta().node_count, 12);
-    assert!(c.last_error(&r.id).is_none());
+    assert!(c.last_error(&r).is_none());
 }
 
 #[test]

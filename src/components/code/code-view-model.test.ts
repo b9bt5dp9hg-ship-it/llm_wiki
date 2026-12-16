@@ -1,6 +1,6 @@
 import { expect, it } from "vitest"
 import type { CodeRepo, NodeSummary } from "@/commands/code-graph"
-import { breadcrumb, errorText, locationOf, mergeRelations, relationLabel, repoBadge, shortCommit } from "./code-view-model"
+import { breadcrumb, emptyText, errorText, locationOf, mergeRelations, relationLabel, repoBadge, shortCommit } from "./code-view-model"
 
 const st = (change: Partial<CodeRepo>): CodeRepo => ({
   id: "one", name: "One", root: "/Shelf/One", graphPath: "/Shelf/One/graphify-out/graph.json", exists: true, hasGraph: true,
@@ -63,4 +63,15 @@ it("translates error codes and passes other errors on", () => {
   expect(errorText("graphify-missing", "de")).toContain("uv tool install graphifyy")
   expect(errorText(new Error("not-found"), "de")).not.toContain("not-found")
   expect(errorText("could not parse graph.json", "de")).toBe("could not parse graph.json")
+})
+
+it("explains an empty view by what was asked", () => {
+  const none = { nodes: [node({})], edges: [], truncated: false }
+  const path = { kind: "path", from: "a", to: "b" } as const
+  expect(emptyText(path, null, true, "en")).toBe("There is no connection in this direction.")
+  expect(emptyText(path, null, false, "en")).toBe("No connection found.")
+  expect(emptyText(path, none, true, "en")).toBeNull()
+  expect(emptyText({ kind: "node", id: "gone" }, null, true, "en")).toBeNull()
+  expect(emptyText({ kind: "dependents", id: "a" }, none, true, "en")).toBe("Nothing in the graph depends on it.")
+  expect(emptyText({ kind: "community", id: 1 }, none, true, "en")).toBe("No connections of this kind.")
 })

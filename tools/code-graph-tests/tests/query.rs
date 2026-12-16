@@ -26,7 +26,7 @@ fn agent_tools_answer_with_text() {
     let node = run_tool(&s, "code.node", &json!({"repo": "One", "id": "verifyPurchase"})).unwrap();
     assert!(node.text.contains("in calls (1)"), "{}", node.text);
     let path = run_tool(&s, "code.path", &json!({"repo": "one", "from": "app_main", "to": "srv_verify", "directed": true})).unwrap();
-    assert_eq!(path.text, "main → update → handleRequest → verifyPurchase");
+    assert!(path.text.starts_with("main → update → handleRequest → verifyPurchase\n"), "{}", path.text);
     let deps = run_tool(&s, "code.dependents", &json!({"repo": "one", "id": "srv_handle", "depth": 9})).unwrap();
     assert!(deps.found && deps.text.contains("app_update"), "{}", deps.text);
     assert!(CODE_TOOLS.iter().all(|tool| tool.starts_with("code.")) && CODE_TOOLS.len() == 4);
@@ -79,4 +79,16 @@ fn api_answers_with_data_and_status() {
     assert_eq!(answer(&s, &CodeRoute::Search, r#"{"query":""}"#).0, 400);
     assert_eq!(answer(&s, &CodeRoute::Node { repo: "nope".into() }, r#"{"id":"x"}"#).0, 404);
     assert_eq!(answer(&s, &CodeRoute::Node { repo: one() }, r#"{"id":"nothing"}"#).0, 404);
+}
+
+#[test]
+fn very_common_names_return_a_capped_list() {
+    let tmp = tempfile::tempdir().unwrap();
+    let nodes: Vec<_> = (0..300).map(|i| json!({"id": format!("n{i}"), "label": "main()", "file_type": "code"})).collect();
+    common::graph_repo(tmp.path(), "One", &json!({"nodes": nodes, "links": []}).to_string());
+    let s = CodeGraphState::new(tmp.path().join("code-projects.json"), None);
+    s.add(&tmp.path().join("One")).unwrap();
+    let (status, body) = answer(&s, &CodeRoute::Node { repo: "one".into() }, r#"{"id":"main"}"#);
+    assert_eq!((status, body["candidates"].as_array().unwrap().len(), &body["total"]), (409, 50, &json!(300)));
+    assert!(body["error"].as_str().unwrap().contains("300"));
 }

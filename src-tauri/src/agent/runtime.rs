@@ -5150,6 +5150,10 @@ mod tests {
             .await
             .unwrap();
         assert!(!prose.message.contains("Code graph"), "{}", prose.message);
+        // Without that permission a missing model stays an error.
+        let mut strict = ask("Wer ruft verifyPurchase auf?", AgentRetrievalMode::Standard);
+        strict.allow_empty_retrieval = false;
+        assert!(runtime.run_once(strict).await.is_err());
         let faithful = ask("Wer ruft verifyPurchase auf?", AgentRetrievalMode::Faithful);
         assert!(runtime.usable_code_graph(&faithful).is_none());
         fs::remove_dir_all(project).unwrap();
@@ -5181,6 +5185,11 @@ mod tests {
             .record_loop_tool_success("code.node", value, &mut Vec::new(), &mut Vec::new(), &None)
             .unwrap();
         assert!(text.contains("server/verify.ts:3") && text.contains("handleRequest"), "{text}");
+        // Odd values in the code fields must not spoil actions of other tools.
+        let odd = parse_agent_loop_action(
+            r#"{"action":"tool","tool":"wiki.search","query":"x","id":1,"depth":"2"}"#,
+        );
+        assert_eq!((odd.tool.as_deref(), odd.query.as_deref()), (Some("wiki.search"), Some("x")));
         let plain = AgentRuntime::new("p", "/tmp/unused-code-test", None, None, None, None);
         assert!(plain.code_rules(&request).is_none());
         fs::remove_dir_all(project).unwrap();
