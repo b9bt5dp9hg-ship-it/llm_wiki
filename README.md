@@ -50,6 +50,7 @@
 - **Mermaid Diagram Rendering** — render Mermaid code blocks directly in chat and preview, with compact syntax-error cards instead of raw parser output
 - **Async Review System** — LLM flags items for human judgment, predefined actions, pre-generated search queries
 - **Chrome Web Clipper** — one-click web page capture with auto-ingest into knowledge base
+- **Code area** — browse [graphify](https://github.com/Graphify-Labs/graphify) code graphs next to the wiki: areas, callers and callees, shortest paths and what depends on a symbol. Folders that are code repositories go there on import; chat, API and MCP server answer code questions from the same graphs. The graph is only rebuilt on request and needs an installed `graphify`
 - **Local HTTP API + MCP Server + AI Agent Skill** — built-in `127.0.0.1:19828` JSON API and bundled MCP server for hybrid search, file read, graph traversal, and source rescan; ready-made [agent skill](https://github.com/nashsu/llm_wiki_skill) installs into Claude Code / Codex with one command (`npx skills add …`)
 
 ## What is this?

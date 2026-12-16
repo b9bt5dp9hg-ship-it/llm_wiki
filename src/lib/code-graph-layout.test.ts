@@ -80,3 +80,11 @@ it("stacks a path and draws no arrows when the direction was ignored", () => {
   expect(["a", "b", "c", "d"].map((n) => g.getNodeAttribute(n, "y"))).toEqual([-0, -1, -2, -3])
   expect(g.edges().every((edge) => g.getEdgeAttribute(edge, "type") === "line")).toBe(true)
 })
+
+it("leaves no nodes on top of each other", () => {
+  const star = buildSubgraph(sub(Array.from({ length: 80 }, (_, i) => ["hub", `n${i}`, "calls"] as [string, string, string])))
+  layoutGraph(star, 1)
+  const nodes = star.mapNodes((_, at) => at)
+  const tight = nodes.flatMap((a, i) => nodes.slice(i + 1).filter((b) => Math.hypot(a.x - b.x, a.y - b.y) < a.size + b.size))
+  expect(tight).toEqual([])
+})

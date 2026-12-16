@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import type Graph from "graphology"
-import { SigmaContainer, useLoadGraph, useRegisterEvents, useSetSettings, useSigma } from "@react-sigma/core"
+import { SigmaContainer, useLoadGraph, useRegisterEvents, useSigma } from "@react-sigma/core"
 import "@react-sigma/core/lib/style.css"
 import { Maximize, ZoomIn, ZoomOut } from "lucide-react"
-import { createGraphNodeHoverRenderer, graphThemePalette, useResolvedDarkMode } from "@/components/graph/graph-view"
+import { graphThemePalette, useResolvedDarkMode } from "@/components/graph/graph-view"
 import { Button } from "@/components/ui/button"
 import { communityColor } from "@/lib/code-graph-layout"
+import { createGraphDrawing } from "./code-graph-drawing"
 import { useCodeLabels } from "./code-labels"
 
 interface CodeGraphCanvasProps {
@@ -18,43 +19,51 @@ interface CodeGraphCanvasProps {
 export function CodeGraphCanvas(props: CodeGraphCanvasProps) {
   const dark = useResolvedDarkMode()
   const palette = useMemo(() => graphThemePalette(dark, "classic"), [dark])
+  const drawing = useMemo(() => createGraphDrawing(palette), [palette])
   const settings = useMemo(() => ({
     allowInvalidContainer: true,
     defaultEdgeType: props.graph.type === "directed" ? "arrow" : "line",
     defaultEdgeColor: palette.defaultEdge,
-    defaultDrawNodeHover: createGraphNodeHoverRenderer(palette),
-    labelColor: { color: palette.label },
+    defaultDrawNodeLabel: drawing.label,
+    defaultDrawNodeHover: drawing.hover,
     labelFont: "'Geist Variable', sans-serif",
     labelSize: 12,
     labelWeight: "500",
-    // One label per cell keeps large areas readable; zooming in shows more.
-    labelDensity: props.graph.order > 120 ? 0.5 : 1,
-    labelGridCellSize: 110,
-    labelRenderedSizeThreshold: props.graph.order > 120 ? 6 : 4,
+    // Labels that would overlap are left out while drawing; zooming in shows more.
+    labelDensity: 2,
+    labelGridCellSize: 90,
+    labelRenderedSizeThreshold: 4,
     minCameraRatio: 0.05,
     maxCameraRatio: 3,
     stagePadding: 60,
     zIndex: true,
-  }), [palette, props.graph])
+  }), [palette, drawing, props.graph.type])
   return (
     // Sigma cannot change its edge programs later, so each kind of graph gets its own.
     <SigmaContainer key={props.graph.type} style={{ width: "100%", height: "100%", background: "transparent" }} settings={settings}>
-      <Content {...props} dark={dark} />
+      <Content {...props} dark={dark} onFrame={drawing.reset} />
       <ZoomButtons />
     </SigmaContainer>
   )
 }
 
-function Content({ graph, selectedId, onSelect, onOpen, dark }: CodeGraphCanvasProps & { dark: boolean }) {
+function Content({ graph, selectedId, onSelect, onOpen, dark, onFrame }: CodeGraphCanvasProps & { dark: boolean; onFrame: () => void }) {
   const sigma = useSigma()
   const load = useLoadGraph()
   const register = useRegisterEvents()
-  const setSettings = useSetSettings()
   const [hovered, setHovered] = useState<string | null>(null)
   const actions = useRef({ onSelect, onOpen })
   useEffect(() => { actions.current = { onSelect, onOpen } })
 
   useEffect(() => {
+    sigma.on("beforeRender", onFrame)
+    return () => { sigma.off("beforeRender", onFrame) }
+  }, [sigma, onFrame])
+
+  useEffect(() => {
+    // The reducers below belong to the previous graph and run while this one loads.
+    sigma.setSetting("nodeReducer", null)
+    sigma.setSetting("edgeReducer", null)
     load(graph)
     setHovered(null)
     sigma.getCamera().setState({ x: 0.5, y: 0.5, ratio: 1, angle: 0 })
@@ -81,21 +90,20 @@ function Content({ graph, selectedId, onSelect, onOpen, dark }: CodeGraphCanvasP
     const has = (id: string | null): id is string => id !== null && graph.hasNode(id)
     const center = has(hovered) ? hovered : has(selectedId) ? selectedId : null
     const near = center === null ? null : new Set([center, ...graph.neighbors(center)])
-    setSettings({
-      nodeReducer: (node, data) => {
+    const nearEdge = dark ? "#8b9bb4" : "#64748b"
+    sigma.setSetting("nodeReducer", (node, data) => {
         const color = data.highlighted ? palette.activeEdge : communityColor(data.community ?? -1, dark)
         if (near && !near.has(node)) return { ...data, color: palette.mutedNodeMixTarget, label: null, zIndex: 0 }
         return { ...data, color, zIndex: node === center ? 2 : 1, highlighted: node === center, forceLabel: node === center || data.highlighted }
-      },
-      edgeReducer: (edge, data) => {
+    })
+    sigma.setSetting("edgeReducer", (edge, data) => {
         if (data.highlighted) return { ...data, color: palette.activeEdge, zIndex: 2 }
         if (center === null) return { ...data, color: palette.defaultEdge }
         return graph.hasExtremity(edge, center)
-          ? { ...data, color: palette.activeEdge, zIndex: 1 }
+          ? { ...data, color: nearEdge, zIndex: 1 }
           : { ...data, color: palette.dimmedEdge, zIndex: 0 }
-      },
     })
-  }, [graph, hovered, selectedId, dark, setSettings])
+  }, [graph, hovered, selectedId, dark, sigma])
   return null
 }
 

@@ -54,3 +54,6 @@ pnpm-debug.log*
 
 # Bounded local worktrees
 .worktrees/
+
+# Browser preview of the Code area
+dist-code-preview/

@@ -35,7 +35,7 @@ import { wikiTypeLabel } from "@/lib/wiki-page-types"
 import { useTranslation } from "react-i18next"
 import { trapTabInContainer } from "@/components/search/search-a11y"
 
-type GraphThemePalette = {
+export type GraphThemePalette = {
   canvasBackground: string
   defaultEdge: string
   label: string
@@ -126,7 +126,7 @@ function drawRoundedRect(
   context.closePath()
 }
 
-export function createGraphNodeHoverRenderer(palette: GraphThemePalette): NodeHoverDrawingFunction {
+function createGraphNodeHoverRenderer(palette: GraphThemePalette): NodeHoverDrawingFunction {
   return (context, data, settings) => {
     const label = typeof data.label === "string" ? data.label : ""
     const labelSize = settings.labelSize

@@ -86,6 +86,8 @@ function CodeSearch({ repoId, areaName }: Pick<CodeToolbarProps, "repoId" | "are
   const showNode = useCodeStore((s) => s.showNode)
   const [query, setQuery] = useState("")
   const [hits, setHits] = useState<RepoHit[] | null>(null)
+  const answered = useRef("")
+  const openFirst = useRef(false)
   const [active, setActive] = useState(0)
   const [open, setOpen] = useState(false)
   const input = useRef<HTMLInputElement>(null)
@@ -101,24 +103,35 @@ function CodeSearch({ repoId, areaName }: Pick<CodeToolbarProps, "repoId" | "are
     return () => window.removeEventListener("keydown", focusSearch)
   }, [])
 
-  useEffect(() => {
-    if (!query.trim()) return setHits(null)
-    let stale = false
-    const timer = setTimeout(() => {
-      searchCode(repoId, query, 12).then(
-        (found) => { if (!stale) { setHits(found); setActive(0) } },
-        () => { if (!stale) setHits([]) },
-      )
-    }, 120)
-    return () => { stale = true; clearTimeout(timer) }
-  }, [query, repoId])
-
   const choose = (hit: RepoHit | undefined) => {
     if (!hit) return
     showNode(hit.node.id)
     setOpen(false)
     input.current?.blur()
   }
+  const latestChoose = useRef(choose)
+  useEffect(() => { latestChoose.current = choose })
+
+  useEffect(() => {
+    openFirst.current = false
+    if (!query.trim()) return setHits(null)
+    let stale = false
+    const timer = setTimeout(() => {
+      searchCode(repoId, query, 12).then(
+        (found) => {
+          if (stale) return
+          answered.current = query
+          setHits(found)
+          setActive(0)
+          if (openFirst.current) latestChoose.current(found[0])
+          openFirst.current = false
+        },
+        () => { if (!stale) setHits([]) },
+      )
+    }, 120)
+    return () => { stale = true; clearTimeout(timer) }
+  }, [query, repoId])
+
   const shown = open && query.trim() !== "" && hits !== null
 
   return (
@@ -133,6 +146,8 @@ function CodeSearch({ repoId, areaName }: Pick<CodeToolbarProps, "repoId" | "are
         onKeyDown={(event) => {
           if (isImeComposing(event)) return
           if (event.key === "Escape") { setOpen(false); input.current?.blur() }
+          // Typed faster than the search answers: open the best hit once it is known.
+          if (event.key === "Enter" && answered.current !== query) { openFirst.current = true; return }
           if (!shown || hits.length === 0) return
           if (event.key === "ArrowDown") { event.preventDefault(); setActive((active + 1) % hits.length) }
           if (event.key === "ArrowUp") { event.preventDefault(); setActive((active + hits.length - 1) % hits.length) }

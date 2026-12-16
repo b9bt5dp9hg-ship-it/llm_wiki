@@ -4,6 +4,8 @@ import { fileName } from "@/lib/code-routing"
 import type { NodeSummary, Overview, SubGraph } from "@/commands/code-graph"
 
 const MAX_LABEL = 44
+/** Side length the node sizes are meant for. */
+const CANVAS = 800
 
 const shorten = (text: string) => (text.length > MAX_LABEL ? `${text.slice(0, MAX_LABEL - 1).trimEnd()}…` : text)
 
@@ -85,18 +87,50 @@ export function layoutGraph(graph: Graph, seed: number): void {
   })
   if (graph.order < 3 || graph.size === 0) return
   forceAtlas2.assign(graph, {
-    iterations: graph.order > 400 ? 60 : 120,
+    iterations: graph.order > 250 ? 250 : 600,
     settings: {
-      ...forceAtlas2.inferSettings(graph),
-      gravity: 1.2, scalingRatio: 12, strongGravityMode: false, linLogMode: false, barnesHutOptimize: graph.order > 150,
-      // Larger nodes keep their distance, which also makes room for labels.
-      adjustSizes: graph.order <= 150,
+      gravity: 1, scalingRatio: 10, edgeWeightInfluence: 0.5,
+      slowDown: 1 + Math.log(graph.order), barnesHutOptimize: graph.order > 250,
     },
   })
+  separate(graph, ids)
+}
+
+/** Pushes nodes apart until none cover each other on a canvas of usual size. */
+function separate(graph: Graph, ids: string[]): void {
+  const at = ids.map((id) => graph.getNodeAttributes(id) as { x: number; y: number; size: number })
+  const xs = at.map((node) => node.x)
+  const ys = at.map((node) => node.y)
+  const [left, top] = [Math.min(...xs), Math.min(...ys)]
+  const scale = CANVAS / Math.max(Math.max(...xs) - left, Math.max(...ys) - top, 1e-9)
+  const points = at.map(({ x, y, size }) => ({ x: (x - left) * scale, y: (y - top) * scale, size }))
+  const gap = Math.min(34, (CANVAS * 0.5) / Math.sqrt(ids.length))
+  for (let round = 0; round < 80; round++) {
+    let moved = false
+    for (let i = 0; i < points.length; i++) {
+      for (let j = i + 1; j < points.length; j++) {
+        const [a, b] = [points[i], points[j]]
+        const wanted = a.size + b.size + gap
+        // Nodes in the very same place leave along different directions.
+        const dx = b.x - a.x || Math.cos(j) * 0.01
+        const dy = b.y - a.y || Math.sin(j) * 0.01
+        const distance = Math.hypot(dx, dy)
+        if (distance >= wanted) continue
+        const push = (wanted - distance) / distance / 2
+        a.x -= dx * push
+        a.y -= dy * push
+        b.x += dx * push
+        b.y += dy * push
+        moved = true
+      }
+    }
+    if (!moved) break
+  }
+  ids.forEach((id, i) => graph.mergeNodeAttributes(id, { x: points[i].x, y: points[i].y }))
 }
 
 /** A path reads from top to bottom, with room for the labels beside it. */
 export function layoutPath(graph: Graph, ids: string[], directed: boolean): void {
-  ids.forEach((id, i) => graph.mergeNodeAttributes(id, { x: 0, y: -i }))
+  ids.forEach((id, i) => graph.mergeNodeAttributes(id, { x: 0, y: -i, labelSide: "right" }))
   if (!directed) graph.forEachEdge((edge) => graph.setEdgeAttribute(edge, "type", "line"))
 }
