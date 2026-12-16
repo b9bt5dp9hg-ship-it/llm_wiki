@@ -60,7 +60,7 @@ export function SourcesView() {
   const [urlResults, setUrlResults] = useState<UrlImportResult[]>([])
   const [importOutcome, setImportOutcome] = useState<ImportOutcome | null>(null)
   const [showAllImportSkips, setShowAllImportSkips] = useState(false)
-  const [routedRepo, setRoutedRepo] = useState<string | null>(null)
+  const [routedRepo, setRoutedRepo] = useState<{ id: string; folder: string } | null>(null)
   const { t: codeText } = useCodeLabels()
   const [ingestedIdentities, setIngestedIdentities] = useState<string[]>([])
   const [queueSnapshot, setQueueSnapshot] = useState<IngestTask[]>(() => [...getQueue()])
@@ -236,18 +236,23 @@ export function SourcesView() {
     })
 
     if (!selected || typeof selected !== "string") return
+    await importFolder(selected)
+  }
 
+  /** Code repositories go to the Code area unless the wiki was asked for. */
+  async function importFolder(folder: string, intoWiki = false) {
+    if (!project) return
     setImporting(true)
     setImportOutcome(null)
     setShowAllImportSkips(false)
     setRoutedRepo(null)
     try {
-      const probe = await probeFolder(selected).catch(() => null)
+      const probe = intoWiki ? null : await probeFolder(folder).catch(() => null)
       if (probe && routeImportedFolder(probe) === "code") {
-        setRoutedRepo((await addCodeRepo(selected)).id)
+        setRoutedRepo({ id: (await addCodeRepo(folder)).id, folder })
         return
       }
-      const result = await importSourceFolder(project, selected, llmConfig, sourceWatchConfig)
+      const result = await importSourceFolder(project, folder, llmConfig, sourceWatchConfig)
       setImportOutcome(summarizeImportOutcome(result, null))
       await loadSources()
     } catch (err) {
@@ -507,10 +512,13 @@ export function SourcesView() {
           <div role="status" className="mx-4 mt-3 flex items-start gap-2 rounded-md border bg-accent/50 px-3 py-2 text-xs">
             <div className="min-w-0 flex-1 space-y-1.5">
               <p>{codeText.routedToCode}</p>
-              <Button size="xs" variant="outline" onClick={() => {
-                useCodeStore.getState().selectRepo(routedRepo)
-                useWikiStore.getState().setActiveView("code")
-              }}>{codeText.showCode}</Button>
+              <div className="flex flex-wrap gap-1.5">
+                <Button size="xs" variant="outline" onClick={() => {
+                  useCodeStore.getState().selectRepo(routedRepo.id)
+                  useWikiStore.getState().setActiveView("code")
+                }}>{codeText.showCode}</Button>
+                <Button size="xs" variant="ghost" disabled={importing} onClick={() => void importFolder(routedRepo.folder, true)}>{codeText.importAnyway}</Button>
+              </div>
             </div>
             <button
               type="button"

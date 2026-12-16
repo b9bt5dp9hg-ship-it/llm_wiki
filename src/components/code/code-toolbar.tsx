@@ -145,7 +145,12 @@ function CodeSearch({ repoId, areaName }: Pick<CodeToolbarProps, "repoId" | "are
         onChange={(event) => { setQuery(event.target.value); setOpen(true) }}
         onKeyDown={(event) => {
           if (isImeComposing(event)) return
-          if (event.key === "Escape") { setOpen(false); input.current?.blur() }
+          if (event.key === "Escape") {
+            // Closes the search only, not the details behind it.
+            event.preventDefault()
+            setOpen(false)
+            input.current?.blur()
+          }
           // Typed faster than the search answers: open the best hit once it is known.
           if (event.key === "Enter" && answered.current !== query) { openFirst.current = true; return }
           if (!shown || hits.length === 0) return

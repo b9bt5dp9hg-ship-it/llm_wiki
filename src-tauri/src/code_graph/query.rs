@@ -26,7 +26,8 @@ pub struct Answer {
 pub enum Failure {
     Invalid(String),
     Missing(String),
-    Ambiguous { text: String, candidates: Vec<NodeSummary> },
+    /// `candidates` are capped, `total` is not.
+    Ambiguous { text: String, candidates: Vec<NodeSummary>, total: usize },
     Other(String),
 }
 
@@ -37,8 +38,8 @@ pub fn run_tool(state: &CodeGraphState, tool: &str, input: &Value) -> Result<Ans
     };
     match ask(state, question, text(input, "repo"), input) {
         Ok(answer) => Ok(answer),
-        Err(Failure::Ambiguous { text, candidates }) => {
-            Ok(Answer { text, found: true, data: json!({ "candidates": candidates }) })
+        Err(Failure::Ambiguous { text, candidates, total }) => {
+            Ok(Answer { text, found: true, data: json!({ "candidates": candidates, "total": total }) })
         }
         Err(Failure::Invalid(error) | Failure::Missing(error) | Failure::Other(error)) => Err(error),
     }
@@ -112,8 +113,10 @@ fn resolve(
     let name = required(input, key)?;
     match state.lookup(&repo.id, name) {
         Ok(Lookup::Found(node)) => Ok(node),
-        Ok(Lookup::Ambiguous(candidates)) => {
-            Err(Failure::Ambiguous { text: format_candidates(name, &candidates), candidates })
+        Ok(Lookup::Ambiguous(mut candidates)) => {
+            let (text, total) = (format_candidates(name, &candidates), candidates.len());
+            candidates.truncate(MAX_HITS);
+            Err(Failure::Ambiguous { text, candidates, total })
         }
         Err(code) if code == NOT_FOUND => Err(missing(name, repo)),
         Err(code) => Err(explain(state, &code, &repo.name)),

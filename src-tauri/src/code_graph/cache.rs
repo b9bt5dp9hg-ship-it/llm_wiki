@@ -78,9 +78,13 @@ impl GraphCache {
         }
     }
 
-    /// Why the newest version of the file is not in use, if it is not.
-    pub fn last_error(&self, repo_id: &str) -> Option<String> {
-        locked(&self.inner).errors.get(repo_id).map(|(_, e)| e.to_string())
+    /// Why the file as it is now is not in use, if loading it has failed.
+    pub fn last_error(&self, repo: &CodeRepo) -> Option<String> {
+        let current = self.stamp(repo)?;
+        match locked(&self.inner).errors.get(&repo.id) {
+            Some((Some(failed), error)) if *failed == current => Some(error.to_string()),
+            _ => None,
+        }
     }
 
     pub fn invalidate(&self, repo_id: &str) {

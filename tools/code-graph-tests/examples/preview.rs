@@ -4,7 +4,7 @@
 //! cargo run --manifest-path tools/code-graph-tests/Cargo.toml --example preview -- dist-code-preview /path/to/repo …
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -14,6 +14,7 @@ use wiki_code_graph_tests::code_graph::state::{CodeGraphState, MAX_NODES, NOT_FO
 fn main() {
     let mut args = std::env::args().skip(1);
     let site = PathBuf::from(args.next().expect("folder of the built preview"));
+    let site = site.canonicalize().expect("folder of the built preview");
     let registry = std::env::temp_dir().join(format!("code-preview-{}.json", std::process::id()));
     let state = Arc::new(CodeGraphState::new(registry, None));
     for root in args {
@@ -24,28 +25,37 @@ fn main() {
     println!("http://127.0.0.1:{port}/tools/code-preview/index.html");
     for stream in listener.incoming().flatten() {
         let (state, site) = (state.clone(), site.clone());
-        std::thread::spawn(move || drop(serve(stream, &state, &site)));
+        std::thread::spawn(move || drop(serve(stream, &state, &site, port)));
     }
 }
 
-fn serve(stream: TcpStream, state: &CodeGraphState, site: &Path) -> std::io::Result<()> {
+fn serve(stream: TcpStream, state: &CodeGraphState, site: &Path, port: u16) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut first = String::new();
     reader.read_line(&mut first)?;
     let mut length = 0usize;
+    let (mut host, mut origin) = (String::new(), None);
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 || line.trim().is_empty() {
             break;
         }
         if let Some((name, value)) = line.split_once(':') {
-            if name.eq_ignore_ascii_case("content-length") {
-                length = value.trim().parse().unwrap_or(0);
+            match name.to_ascii_lowercase().as_str() {
+                "content-length" => length = value.trim().parse().unwrap_or(0),
+                "host" => host = value.trim().to_string(),
+                "origin" => origin = Some(value.trim().to_string()),
+                _ => {}
             }
         }
     }
     let path = first.split_whitespace().nth(1).unwrap_or("/").split('?').next().unwrap_or("/").to_string();
+    // Other web pages must not read code through a name that points here.
+    let own = [format!("127.0.0.1:{port}"), format!("localhost:{port}")].contains(&host)
+        && origin.map_or(true, |origin| origin == format!("http://{host}"));
     let (status, kind, body) = match path.strip_prefix("/invoke/") {
+        _ if !own => (403, "text/plain", b"forbidden".to_vec()),
+        Some(_) if !first.starts_with("POST ") => (405, "text/plain", b"POST only".to_vec()),
         Some(command) => {
             let mut raw = vec![0; length.min(1 << 20)];
             reader.read_exact(&mut raw)?;
@@ -72,10 +82,16 @@ fn file(site: &Path, path: &str) -> (u16, &'static str, Vec<u8>) {
         Some("woff2") => "font/woff2",
         _ => "application/octet-stream",
     };
-    let inside = !path.split('/').any(|part| part == "..");
-    match std::fs::read(site.join(path.trim_start_matches('/'))) {
-        Ok(body) if inside => (200, kind, body),
-        _ => (404, "text/plain", b"not found".to_vec()),
+    let wanted = Path::new(path.trim_start_matches('/'));
+    let plain = wanted.components().all(|part| matches!(part, Component::Normal(_)));
+    let body = plain
+        .then(|| site.join(wanted).canonicalize().ok())
+        .flatten()
+        .filter(|file| file.starts_with(site))
+        .and_then(|file| std::fs::read(file).ok());
+    match body {
+        Some(body) => (200, kind, body),
+        None => (404, "text/plain", b"not found".to_vec()),
     }
 }
 

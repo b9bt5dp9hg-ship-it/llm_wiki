@@ -465,7 +465,7 @@ impl CodeGraphIndex {
         self.community_names
             .get(&id)
             .cloned()
-            .unwrap_or_else(|| format!("Bereich {id}"))
+            .unwrap_or_else(|| format!("#{id}"))
     }
 
     /// Breadth-first walk from `start`. Returns `start` followed by the reached

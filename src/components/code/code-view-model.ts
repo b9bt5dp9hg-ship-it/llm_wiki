@@ -1,4 +1,4 @@
-import type { CodeRepo, NodeSummary, RelationGroup } from "@/commands/code-graph"
+import type { CodeRepo, NodeSummary, RelationGroup, SubGraph } from "@/commands/code-graph"
 import type { InboxLanguage } from "@/components/inbox/inbox-labels"
 import type { CodeFocus } from "@/stores/code-store"
 import { codeLabels } from "./code-labels"
@@ -85,6 +85,14 @@ export function breadcrumb(
   if (focus.kind === "path") return [names.repo, `${names.node ?? "…"} → ${names.target ?? "…"}`]
   return [names.repo, names.community, focus.kind === "community" ? undefined : names.node]
     .filter((part): part is string => Boolean(part))
+}
+
+/** Why an answered view shows nothing; `null` when there is something to see. */
+export function emptyText(focus: CodeFocus, sub: SubGraph | null, directed: boolean, language: InboxLanguage): string | null {
+  const t = codeLabels[language]
+  if (focus.kind === "path") return sub ? null : directed ? t.noPathDirected : t.noPath
+  if (!sub || sub.edges.length > 0) return null
+  return focus.kind === "dependents" ? t.noDependents : t.noEdges
 }
 
 export function locationOf(node: NodeSummary): string {

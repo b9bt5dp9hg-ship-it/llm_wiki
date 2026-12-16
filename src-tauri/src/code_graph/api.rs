@@ -50,8 +50,8 @@ pub fn answer(state: &CodeGraphState, route: &CodeRoute, body: &str) -> (u16, Va
         }
         Err(Failure::Invalid(error)) => failed(400, error),
         Err(Failure::Missing(error)) => failed(404, error),
-        Err(Failure::Ambiguous { text, candidates }) => {
-            (409, json!({ "ok": false, "error": text, "candidates": candidates }))
+        Err(Failure::Ambiguous { text, candidates, total }) => {
+            (409, json!({ "ok": false, "error": text, "candidates": candidates, "total": total }))
         }
         Err(Failure::Other(error)) => failed(500, error),
     }

@@ -29,8 +29,6 @@ interface CodeState {
   pathStart: { id: string; label: string } | null
   directedPath: boolean
   updates: Record<string, UpdateState>
-  /** Grows with every finished rebuild; views reload on change. */
-  graphVersion: number
   loadRepos: () => Promise<void>
   selectRepo: (id: string) => void
   setFocus: (focus: CodeFocus) => void
@@ -64,6 +62,15 @@ function listenForUpdates() {
     .catch(() => { listening = false })
 }
 
+// Several things reload the list at once; only the newest answer counts.
+let latestList = 0
+
+/** Areas and the overview have a panel of their own instead of a symbol. */
+function selectionFor(focus: CodeFocus, selected: string | null): string | null {
+  if (focus.kind === "node") return focus.id
+  return focus.kind === "overview" || focus.kind === "community" ? null : selected
+}
+
 const start = { focus: overview, history: [], selectedNodeId: null, pathStart: null }
 
 export const useCodeStore = create<CodeState>((set, get) => ({
@@ -76,12 +83,13 @@ export const useCodeStore = create<CodeState>((set, get) => ({
   depth: 1,
   directedPath: true,
   updates: {},
-  graphVersion: 0,
 
   loadRepos: async () => {
     listenForUpdates()
+    const request = ++latestList
     try {
       const repos = await listCodeRepos()
+      if (request !== latestList) return
       const current = get().selectedRepoId
       const known = (id: string | null) => repos.some((repo) => repo.id === id)
       const selectedRepoId = known(current) ? current
@@ -89,6 +97,7 @@ export const useCodeStore = create<CodeState>((set, get) => ({
           : (repos.find((repo) => repo.hasGraph) ?? repos[0])?.id ?? null
       set({ repos, loaded: true, error: null, selectedRepoId, ...(current !== null && selectedRepoId !== current ? start : {}) })
     } catch (error) {
+      if (request !== latestList) return
       set({ loaded: true, error: error instanceof Error ? error.message : String(error) })
     }
   },
@@ -99,11 +108,11 @@ export const useCodeStore = create<CodeState>((set, get) => ({
   setFocus: (focus) => set((state) =>
     JSON.stringify(focus) === JSON.stringify(state.focus)
       ? state
-      : { focus, history: [...state.history, state.focus].slice(-HISTORY) }),
+      : { focus, history: [...state.history, state.focus].slice(-HISTORY), selectedNodeId: selectionFor(focus, state.selectedNodeId) }),
   back: () => set((state) => {
     const focus = state.history[state.history.length - 1]
     if (!focus) return state
-    return { focus, history: state.history.slice(0, -1), selectedNodeId: focus.kind === "node" ? focus.id : state.selectedNodeId }
+    return { focus, history: state.history.slice(0, -1), selectedNodeId: selectionFor(focus, state.selectedNodeId) }
   }),
   selectNode: (selectedNodeId) => set({ selectedNodeId }),
   showNode: (id) => {
@@ -135,7 +144,7 @@ export const useCodeStore = create<CodeState>((set, get) => ({
     if (phase === "done") {
       set((state) => {
         const { [repoId]: _finished, ...updates } = state.updates
-        return { updates, graphVersion: state.graphVersion + 1 }
+        return { updates }
       })
       void get().loadRepos()
       return

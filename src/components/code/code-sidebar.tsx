@@ -120,7 +120,7 @@ export function UpdateButton({ repo, prominent = false }: { repo: CodeRepo; prom
         {repo.hasGraph ? <RefreshCw /> : <Hammer />}{repo.hasGraph ? t.update : t.build}
       </Button>
       {update && (
-        <details className="text-left text-xs text-destructive">
+        <details open className="text-left text-xs text-destructive">
           <summary className="cursor-pointer"><TriangleAlert className="mr-1 inline size-3.5" />{t.failed}</summary>
           <pre className="mt-1 max-h-40 overflow-auto rounded bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap text-foreground">{errorText(update.message ?? t.failed, language)}</pre>
         </details>

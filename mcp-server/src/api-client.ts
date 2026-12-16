@@ -402,7 +402,7 @@ export class LlmWikiApiClient {
   }
 
   async codeRepos(): Promise<Record<string, unknown>[]> {
-    const json = await this.request("/code/repos")
+    const json = await this.request("/code")
     return Array.isArray(json.repos) ? json.repos.map((repo) => requireObject(repo, "code repository")) : []
   }
 

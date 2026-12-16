@@ -16,7 +16,7 @@ import { useCodeLabels } from "./code-labels"
 import { AreaPanel, CodeNodePanel, RepoSummary } from "./code-node-panel"
 import { CodeSidebar, UpdateButton } from "./code-sidebar"
 import { CodeToolbar } from "./code-toolbar"
-import { breadcrumb, errorText, filteredRelations } from "./code-view-model"
+import { breadcrumb, emptyText, errorText, filteredRelations } from "./code-view-model"
 
 const OVERVIEW_AREAS = 60
 const AREA_NODES = 200
@@ -115,39 +115,41 @@ function RepoView({ repo, onAdd, onRemove }: { repo: CodeRepo; onAdd: () => void
   const { t, language } = useCodeLabels()
   const dark = useResolvedDarkMode()
   const narrow = useNarrow()
-  const { focus, selectedNodeId, relationFilter, depth, directedPath, graphVersion, pathStart } = useCodeStore()
-  const { setFocus, selectNode, showNode, markPathStart, setDirectedPath } = useCodeStore.getState()
+  const { focus, selectedNodeId, relationFilter, depth, directedPath, pathStart } = useCodeStore()
+  const { setFocus, selectNode, showNode, markPathStart, setDirectedPath, loadRepos } = useCodeStore.getState()
   const [overview, setOverview] = useState<Overview | null>(null)
   const [shown, setShown] = useState<Shown | null>(null)
   const [detail, setDetail] = useState<NodeDetail | null>(null)
   const [selectedArea, setSelectedArea] = useState<number | null>(null)
   const [labels, setLabels] = useState<Record<string, string>>({})
-  const [problem, setProblem] = useState<string | null>(null)
+  const [overviewProblem, setOverviewProblem] = useState<string | null>(null)
+  const [focusProblem, setFocusProblem] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   // Changes when this app or anything else writes a new graph.
-  const version = `${graphVersion}:${repo.graphModified}:${attempt}`
+  const version = `${repo.graphModified}:${attempt}`
 
   useEffect(() => {
     if (!repo.hasGraph) return setOverview(null)
     let stale = false
     codeOverview(repo.id).then(
-      (next) => { if (!stale) { setOverview(next); setProblem(null) } },
-      (error) => { if (!stale) setProblem(errorText(error, language)) },
-    )
+      (next) => { if (!stale) { setOverview(next); setOverviewProblem(null) } },
+      (error) => { if (!stale) setOverviewProblem(errorText(error, language)) },
+    // Only now is it known whether the newest graph file could be read.
+    ).finally(() => { if (!stale) void loadRepos() })
     return () => { stale = true }
-  }, [repo.id, repo.hasGraph, version, language])
+  }, [repo.id, repo.hasGraph, version, language, loadRepos])
 
   useEffect(() => {
     if (!repo.hasGraph) return
     let stale = false
-    setProblem(null)
+    setFocusProblem(null)
     loadFocus(repo.id, focus, { depth, relations: filteredRelations(relationFilter), directed: directedPath }).then(
       (sub) => {
         if (stale) return
         setShown({ focus, sub, directed: directedPath })
         if (sub) setLabels((known) => ({ ...known, ...Object.fromEntries(sub.nodes.map((node) => [node.id, node.label])) }))
       },
-      (error) => { if (!stale) { setShown({ focus, sub: null, directed: directedPath }); setProblem(errorText(error, language)) } },
+      (error) => { if (!stale) { setShown({ focus, sub: null, directed: directedPath }); setFocusProblem(errorText(error, language)) } },
     )
     return () => { stale = true }
   }, [repo.id, repo.hasGraph, focus, depth, relationFilter, directedPath, version, language])
@@ -191,6 +193,7 @@ function RepoView({ repo, onAdd, onRemove }: { repo: CodeRepo; onAdd: () => void
 
   const areaName = useCallback((id: number | null) => overview?.communities.find((area) => area.id === id)?.name, [overview])
   const isOverview = focus.kind === "overview"
+  const problem = focusProblem ?? (isOverview ? overviewProblem : null)
   const closePanel = () => { selectNode(null); setSelectedArea(null) }
   const pick = (id: string) => {
     if (isOverview) { selectNode(null); setSelectedArea(Number(id.slice(2))) } else selectNode(id)
@@ -222,9 +225,7 @@ function RepoView({ repo, onAdd, onRemove }: { repo: CodeRepo; onAdd: () => void
       ? <AreaPanel area={area} overview={overview} dark={dark} opened={focus.kind === "community"} onClose={() => setSelectedArea(null)} onPick={setSelectedArea} />
       : null
 
-  const empty = current && !problem && !isOverview && (
-    current.sub === null ? (focus.kind === "path" && current.directed ? t.noPathDirected : t.noPath)
-      : current.sub.edges.length === 0 && focus.kind !== "path" ? (focus.kind === "dependents" ? t.noDependents : t.noEdges) : null)
+  const empty = current && !problem ? emptyText(focus, current.sub, current.directed, language) : null
 
   const center = !repo.hasGraph ? (
     <Notice icon={<Code2 className="size-7" />} title={repo.exists ? t.noGraph : t.missing} text={repo.exists ? t.noGraphHint : t.missingHint}>
@@ -241,7 +242,7 @@ function RepoView({ repo, onAdd, onRemove }: { repo: CodeRepo; onAdd: () => void
       )}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {graph && !problem && !(empty && focus.kind === "path") && (
-          <CodeGraphCanvas graph={graph} selectedId={isOverview ? (selectedArea === null ? null : `c:${selectedArea}`) : selectedNodeId} onSelect={pick} onOpen={openPicked} />
+          <CodeGraphCanvas graph={graph} viewKey={JSON.stringify(shown?.focus)} selectedId={isOverview ? (selectedArea === null ? null : `c:${selectedArea}`) : selectedNodeId} onSelect={pick} onOpen={openPicked} />
         )}
         {problem && <Notice problem text={problem}><Button variant="outline" onClick={() => setAttempt(attempt + 1)}>{t.retry}</Button></Notice>}
         {!graph && !problem && !empty && <Notice busy text={t.loading} />}

@@ -11,6 +11,8 @@ import { useCodeLabels } from "./code-labels"
 
 interface CodeGraphCanvasProps {
   graph: Graph
+  /** The camera stays where it is while this does not change. */
+  viewKey: string
   selectedId: string | null
   onSelect: (id: string) => void
   onOpen: (id: string) => void
@@ -47,11 +49,12 @@ export function CodeGraphCanvas(props: CodeGraphCanvasProps) {
   )
 }
 
-function Content({ graph, selectedId, onSelect, onOpen, dark, onFrame }: CodeGraphCanvasProps & { dark: boolean; onFrame: () => void }) {
+function Content({ graph, viewKey, selectedId, onSelect, onOpen, dark, onFrame }: CodeGraphCanvasProps & { dark: boolean; onFrame: () => void }) {
   const sigma = useSigma()
   const load = useLoadGraph()
   const register = useRegisterEvents()
   const [hovered, setHovered] = useState<string | null>(null)
+  const shownKey = useRef(viewKey)
   const actions = useRef({ onSelect, onOpen })
   useEffect(() => { actions.current = { onSelect, onOpen } })
 
@@ -66,8 +69,9 @@ function Content({ graph, selectedId, onSelect, onOpen, dark, onFrame }: CodeGra
     sigma.setSetting("edgeReducer", null)
     load(graph)
     setHovered(null)
-    sigma.getCamera().setState({ x: 0.5, y: 0.5, ratio: 1, angle: 0 })
-  }, [graph, load, sigma])
+    if (shownKey.current !== viewKey) sigma.getCamera().setState({ x: 0.5, y: 0.5, ratio: 1, angle: 0 })
+    shownKey.current = viewKey
+  }, [graph, viewKey, load, sigma])
 
   useEffect(() => register({
     clickNode: ({ node }) => actions.current.onSelect(node),

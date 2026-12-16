@@ -4,17 +4,28 @@ use super::model::{NodeDetail, NodeSummary, RepoHit, SubGraph};
 use super::probe::CODE_EXTENSIONS;
 
 const PER_GROUP: usize = 20;
+const MAX_FIELD_CHARS: usize = 200;
+
+/// Text from a graph stays on its line and short: it may come from any repository.
+fn clean(text: &str) -> String {
+    let mut words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    words.retain(|c| !c.is_control());
+    match words.char_indices().nth(MAX_FIELD_CHARS) {
+        Some((end, _)) => format!("{}…", &words[..end]),
+        None => words,
+    }
+}
 
 fn location(node: &NodeSummary) -> String {
     match (&node.file, node.line) {
-        (Some(file), Some(line)) => format!("{file}:{line}"),
-        (Some(file), None) => file.clone(),
+        (Some(file), Some(line)) => format!("{}:{line}", clean(file)),
+        (Some(file), None) => clean(file),
         _ => "no file".to_string(),
     }
 }
 
 fn line(node: &NodeSummary) -> String {
-    format!("- {} [{}] {} id={}", node.label, node.kind, location(node), node.id)
+    format!("- {} [{}] {} id={}", clean(&node.label), clean(&node.kind), location(node), clean(&node.id))
 }
 
 pub fn format_hits(hits: &[RepoHit]) -> String {
@@ -30,10 +41,10 @@ pub fn format_hits(hits: &[RepoHit]) -> String {
 pub fn format_detail(repo_name: &str, detail: &NodeDetail) -> String {
     let mut out = format!("{} repo={repo_name}", line(&detail.node));
     if let Some(area) = &detail.community_name {
-        out.push_str(&format!("\narea: {area}"));
+        out.push_str(&format!("\narea: {}", clean(area)));
     }
     for group in &detail.relations {
-        out.push_str(&format!("\n{} {} ({}):", group.direction, group.relation, group.total));
+        out.push_str(&format!("\n{} {} ({}):", group.direction, clean(&group.relation), group.total));
         let shown = group.nodes.len().min(PER_GROUP);
         for node in &group.nodes[..shown] {
             out.push_str(&format!("\n  {}", line(node)));
@@ -61,7 +72,9 @@ pub fn format_subgraph(graph: &SubGraph) -> String {
 pub fn format_path(path: Option<&[NodeSummary]>) -> String {
     match path {
         Some(nodes) if !nodes.is_empty() => {
-            nodes.iter().map(|n| n.label.as_str()).collect::<Vec<_>>().join(" → ")
+            let names = nodes.iter().map(|n| clean(&n.label)).collect::<Vec<_>>().join(" → ");
+            let steps = nodes.iter().map(line).collect::<Vec<_>>().join("\n");
+            format!("{names}\n{steps}")
         }
         _ => "No path found.".to_string(),
     }

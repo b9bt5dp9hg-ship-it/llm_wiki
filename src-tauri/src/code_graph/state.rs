@@ -123,7 +123,7 @@ impl CodeGraphState {
     }
 
     fn item(&self, repo: &CodeRepo) -> RepoListItem {
-        RepoListItem { status: repo_status(repo), load_error: self.cache.last_error(&repo.id) }
+        RepoListItem { status: repo_status(repo), load_error: self.cache.last_error(repo) }
     }
 
     pub fn add(&self, root: &Path) -> Result<RepoListItem, String> {
@@ -159,10 +159,6 @@ impl CodeGraphState {
         self.cache.get(repo).map_err(|error| {
             if repo.graph_path.is_file() { error.to_string() } else { GRAPH_MISSING.to_string() }
         })
-    }
-
-    pub fn reload(&self, repo_id: &str) {
-        self.cache.invalidate(repo_id);
     }
 
     /// Best name match first, then degree. Without `repo`, every repository

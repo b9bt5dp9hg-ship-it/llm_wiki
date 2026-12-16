@@ -181,9 +181,6 @@ pub async fn code_graph_update(
     tauri::async_runtime::spawn_blocking(move || {
         let _ticket = ticket;
         let mut emit = |event: UpdateEvent| {
-            if matches!(event, UpdateEvent::Done) {
-                state.reload(&repo.id);
-            }
             let _ = app.emit(UPDATE_EVENT, UpdateProgress::new(&repo.id, event));
         };
         if let Err(error) =
