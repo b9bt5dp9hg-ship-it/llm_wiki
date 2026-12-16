@@ -138,3 +138,25 @@ fn tolerant_parsing() {
         Err(CodeGraphError::Parse(_))
     ));
 }
+
+/// graphify writes functions as `name()` and methods as `.name()`.
+#[test]
+fn names_match_without_call_decoration() {
+    let json = br#"{"nodes":[
+        {"id":"f","label":"verifyPurchase()","source_file":"server/verify.ts"},
+        {"id":"g","label":"verifyPurchaseLater()"},
+        {"id":"m","label":".save()","source_file":"a.ts"},
+        {"id":"n","label":"save()","source_file":"b.ts"},
+        {"id":"q","label":"Runs.Value()"}],"links":[
+        {"source":"f","target":"g","relation":"calls"},{"source":"q","target":"g","relation":"calls"}]}"#;
+    let g = CodeGraphIndex::from_json_bytes(json).unwrap();
+    for name in ["verifyPurchase", "verifyPurchase()", "VERIFYPURCHASE"] {
+        assert!(matches!(g.resolve(name), Resolve::One(ref n) if n.id == "f"), "{name}");
+        assert_eq!(g.search_ranked(name, 5)[0].0, 0, "{name}");
+    }
+    assert!(matches!(g.resolve(".save()"), Resolve::One(ref n) if n.id == "m"));
+    assert!(matches!(g.resolve("save"), Resolve::Many(ref c) if c.len() == 2));
+    assert!(matches!(g.resolve("Runs.Value"), Resolve::One(ref n) if n.id == "q"));
+    assert_eq!(ids(&g.search("verifyPurchase", 5)), ["f", "g"]);
+    assert!(g.search("()", 5).is_empty());
+}

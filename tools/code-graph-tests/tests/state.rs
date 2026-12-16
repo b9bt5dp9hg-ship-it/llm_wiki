@@ -73,3 +73,18 @@ fn lookups_use_stable_error_codes() {
     fs::remove_file(&one.graph_path).unwrap();
     assert_eq!(CodeGraphState::new(s.registry_path().to_path_buf(), None).index("one").err().unwrap(), "graph-missing");
 }
+
+#[test]
+fn chat_context_only_for_known_code_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    graph_repo(tmp.path(), "One", MINI);
+    let s = state(tmp.path(), &["One"]);
+    let t = s.chat_context("Wer ruft verifyPurchase auf?").unwrap();
+    assert!(t.contains("server/verify.ts:3") && t.contains("in calls (1)") && t.contains("handleRequest"), "{t}");
+    let t = s.chat_context("Was macht server/db.ts?").unwrap();
+    assert!(t.contains("id=srv_update"), "{t}");
+    let t = s.chat_context("Erklär `update`").unwrap();
+    assert!(t.contains("id=app_update") && t.contains("id=srv_update"), "{t}");
+    assert!(s.chat_context("Welche Fristen gelten im Mietrecht?").is_none());
+    assert!(s.chat_context("Was ist unknownSymbol?").is_none());
+}

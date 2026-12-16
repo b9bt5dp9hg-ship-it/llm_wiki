@@ -2,7 +2,7 @@ mod common;
 
 use common::mini;
 use wiki_code_graph_tests::code_graph::agent_text::{
-    format_candidates, format_detail, format_hits, format_path, format_subgraph, routing_rules,
+    code_terms, format_candidates, format_detail, format_hits, format_path, format_subgraph, routing_rules,
 };
 use wiki_code_graph_tests::code_graph::model::{RepoHit, Resolve};
 
@@ -52,4 +52,16 @@ fn routing_rules_name_repos() {
         assert!(r.contains(s))
     }
     assert!(routing_rules(&[]).contains("No code repositories"));
+}
+
+#[test]
+fn finds_code_names_in_a_question() {
+    assert_eq!(
+        code_terms("Wer ruft verifyPurchase() auf, und was macht server/db.ts mit `update`?"),
+        ["verifyPurchase()", "server/db.ts", "update"]
+    );
+    assert_eq!(code_terms("Wo steht MAX_BYTES bzw. save_state?"), ["MAX_BYTES", "save_state"]);
+    assert!(code_terms("Welche Preise gelten ab Januar 2027 in der Satzung?").is_empty());
+    assert!(code_terms("Siehe z.B. Seite 3/4 und https://example.org/a.ts").is_empty());
+    assert_eq!(code_terms("fooBar fooBar"), ["fooBar"]);
 }
