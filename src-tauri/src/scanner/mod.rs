@@ -231,6 +231,21 @@ fn list_review(dir: &Path) -> (Vec<ReviewItem>, usize) {
     (items, total)
 }
 
+/// The home directory the sorter's files live under; `LLMWIKI_SCANNER_HOME` is for tests and previews.
+pub fn home_dir() -> Result<PathBuf, String> {
+    std::env::var_os("LLMWIKI_SCANNER_HOME")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .ok_or_else(|| "HOME is not set".to_string())
+}
+
+pub fn now_seconds() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
 /// Reads everything for the Scanner view from `home`. Never writes.
 pub fn overview(home: &Path, now: f64) -> ScannerOverview {
     let support = home.join(SUPPORT_DIR);

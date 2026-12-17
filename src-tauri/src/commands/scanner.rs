@@ -1,21 +1,8 @@
 //! Desktop commands for the Scanner area. Reading is done in `crate::scanner`;
 //! the only write path is a whitelisted hand-off to the existing sorter binary.
-use std::path::PathBuf;
 use std::process::Stdio;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::scanner::{find_binary, overview, ScannerAction, ScannerOverview};
-
-fn home_dir() -> Result<PathBuf, String> {
-    std::env::var_os("LLMWIKI_SCANNER_HOME")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .ok_or_else(|| "HOME is not set".to_string())
-}
-
-fn now_seconds() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
-}
+use crate::scanner::{find_binary, home_dir, now_seconds, overview, ScannerAction, ScannerOverview};
 
 #[tauri::command]
 pub async fn scanner_overview() -> Result<ScannerOverview, String> {
