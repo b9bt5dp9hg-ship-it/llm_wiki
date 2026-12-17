@@ -11,5 +11,6 @@ pub mod fs;
 pub mod page_embedding;
 pub mod project;
 pub mod project_maintenance;
+pub mod scanner;
 pub mod search;
 pub mod vectorstore;

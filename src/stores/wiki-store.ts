@@ -443,7 +443,7 @@ interface WikiState {
    * one wiki-relative) still works.
    */
   pendingScrollImageSrc: string | null
-  activeView: "chat" | "wiki" | "inbox" | "sources" | "search" | "graph" | "lint" | "review" | "code" | "skills" | "settings"
+  activeView: "chat" | "wiki" | "inbox" | "sources" | "search" | "graph" | "lint" | "review" | "code" | "scanner" | "skills" | "settings"
   llmConfig: LlmConfig
   /** Persisted global/default config, kept separate while a project override is effective. */
   globalLlmConfig: LlmConfig

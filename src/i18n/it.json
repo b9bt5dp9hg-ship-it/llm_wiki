@@ -25,6 +25,7 @@
     "lint": "Lint",
     "review": "Revisione",
     "code": "Code",
+    "scanner": "Scanner",
     "skills": "Skill",
     "settings": "Impostazioni",
     "settingsShortcut": " (Cmd/Ctrl+,)",
