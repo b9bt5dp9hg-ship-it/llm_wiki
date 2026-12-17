@@ -1,6 +1,25 @@
-import { describe, expect, it } from "vitest"
-import { filterInbox, inboxFolders, inboxKey, makeInbox, snapshotInbox } from "./source-inbox"
+import { describe, expect, it, vi } from "vitest"
+import { filterInbox, inboxFolders, inboxKey, makeInbox, readInbox, snapshotInbox } from "./source-inbox"
 import type { IngestTask } from "./ingest-queue"
+
+vi.mock("./ingest-cache", async original => ({
+  ...await original<typeof import("./ingest-cache")>(),
+  loadCache: async () => null,
+}))
+vi.mock("@tauri-apps/api/core", async original => ({
+  ...await original<typeof import("@tauri-apps/api/core")>(),
+  invoke: async (command: string, args: { projectId: string; projectPath: string }) => {
+    if (args.projectId !== "p" || !["/workspace", "/copy"].includes(args.projectPath)) {
+      throw new Error("Ambiguous project")
+    }
+    const name = args.projectPath.slice(1)
+    if (command === "list_local_source_documents") return [{ path: "raw/sources/" + name + ".pdf", addedAt: 123 }]
+    if (command === "list_local_source_headers") {
+      return [{ path: "wiki/sources/" + name + ".md", header: "---\nsources: [" + name + ".pdf]\n---" }]
+    }
+    throw new Error("Unexpected native request")
+  },
+}))
 
 const project = { id: "p", name: "Example", path: "/workspace" }
 const now = new Date(2026, 2, 31, 14)
@@ -15,6 +34,28 @@ const rows = snapshotInbox(project, docs, [
 ], {})
 
 describe("project document inbox", () => {
+  it("loads documents and page headers from the selected copy when IDs coincide", async () => {
+    for (const name of ["workspace", "copy"]) {
+      const inbox = await readInbox({ ...project, path: "/" + name })
+      expect(inbox).toMatchObject([{
+        path: "raw/sources/" + name + ".pdf", pages: ["wiki/sources/" + name + ".md"],
+      }])
+    }
+  })
+
+  it("finds file numbers even when a scanner replaces slashes, without matching longer or unrelated numbers", () => {
+    const docs = ["24-26", "24_26", "124-26", "24-260", "24 other 26"].map(n => file("Büro/Letter " + n, 30))
+    const inbox = makeInbox(snapshotInbox(project, docs, [], {}), [], false)
+    expect(filterInbox(inbox, "", "BÜRO 24/26", "month", now).map(row => row.path).sort())
+      .toEqual([docs[0].path, docs[1].path].sort())
+  })
+
+  it("covers the last 30 local calendar days including today and excludes tomorrow", () => {
+    const dates = [file("first", 2), file("old", 1), file("future", 32), file("last", 31)]
+    const all = makeInbox(snapshotInbox(project, dates, [], {}), [], false)
+    expect(filterInbox(all, "", "", "month", now).map(r => r.title)).toEqual(["last", "first"])
+  })
+
   it("uses local calendar days, newest first, with an inclusive seven-day window", () => {
     const all = makeInbox(rows, [], false)
     expect(filterInbox(all, "", "", "today", now).map(r => r.title)).toEqual(["two"])
@@ -22,9 +63,16 @@ describe("project document inbox", () => {
     expect(filterInbox(all, "", "", "all", now)).toHaveLength(3)
   })
 
-  it("keeps project folder scope distinct, respects path boundaries and searches both document and page names", () => {
+  it("remembers a folder only for the same project ID and directory", () => {
+    const saved = new Map([[inboxKey(project), "A/B"]])
+    expect(saved.get(inboxKey({ ...project, path: "/copy" }))).toBeUndefined()
+    expect(saved.get(inboxKey({ ...project, id: "p2" }))).toBeUndefined()
+    expect(saved.get(inboxKey({ ...project, path: "/workspace/" }))).toBe("A/B")
+    expect(saved.has("source-inbox:folder:p")).toBe(false)
+  })
+
+  it("respects folder boundaries and searches both document and page names", () => {
     const all = makeInbox(rows, [], false)
-    expect(inboxKey("p")).not.toBe(inboxKey("p2"))
     expect(inboxFolders(rows)).toEqual(["A", "A/B", "AB"])
     expect(filterInbox(all, "A", "", "all", now)).toHaveLength(2)
     expect(filterInbox(all, "A", "RENEWAL one", "all", now).map(r => r.path)).toEqual([docs[0].path])

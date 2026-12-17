@@ -9,6 +9,8 @@ import { ResearchPanel } from "./research-panel"
 import { ActivityPanel } from "./activity-panel"
 import { useResearchStore } from "@/stores/research-store"
 import { ErrorBoundary } from "@/components/error-boundary"
+import { WorkspaceProvider } from "@/components/workspace/workspace-context"
+import { workspaceKey } from "@/lib/workspace"
 import { getAppLayoutVisibility } from "./app-layout-visibility"
 import { PanelLeftOpen } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -143,9 +145,11 @@ export function AppLayout({ onSwitchProject }: AppLayoutProps) {
           )}
 
           {/* Center: Chat, wiki preview, or tool view */}
-          <div className="min-w-0 flex-1 overflow-hidden">
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
             <ErrorBoundary>
-              <ContentArea />
+              {project && <WorkspaceProvider key={workspaceKey(project)} project={project}>
+                <ContentArea />
+              </WorkspaceProvider>}
             </ErrorBoundary>
           </div>
 

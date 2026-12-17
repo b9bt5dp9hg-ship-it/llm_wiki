@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{mpsc, LazyLock, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, Webview};
+use tauri_plugin_store::StoreExt;
 use tiny_http::Method;
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
@@ -46,15 +47,18 @@ pub(super) fn allowed(peer: Option<&SocketAddr>, authenticated: bool) -> bool {
     authenticated && peer.is_some_and(|p| p.ip().is_loopback())
 }
 
+fn valid_project_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.eq_ignore_ascii_case("current")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
+
 // Do not use the current project or accept absolute path aliases. Registering
 // a second folder with the same ID must not redirect a queued job.
 fn project(app: &AppHandle, id: &str, action: Action) -> Result<ProjectEntry, &'static str> {
-    if id.is_empty()
-        || id.eq_ignore_ascii_case("current")
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-    {
+    if !valid_project_id(id) {
         return Err(UNAVAILABLE);
     }
     let mut projects = load_projects(app).into_iter().filter(|p| p.id == id);
@@ -67,6 +71,10 @@ fn project(app: &AppHandle, id: &str, action: Action) -> Result<ProjectEntry, &'
 }
 
 fn check_project(root: &Path, id: &str, action: Action) -> Result<(), &'static str> {
+    check_root(root, id, action == Action::Enqueue)
+}
+
+fn check_root(root: &Path, id: &str, require_marker: bool) -> Result<(), &'static str> {
     if !root.is_absolute() || !root.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
         return Err(UNAVAILABLE);
     }
@@ -74,7 +82,7 @@ fn check_project(root: &Path, id: &str, action: Action) -> Result<(), &'static s
         if read_project_id(root.to_str().ok_or(UNAVAILABLE)?).as_deref() != Some(id) {
             return Err(UNAVAILABLE);
         }
-    } else if action == Action::Enqueue {
+    } else if require_marker {
         return Err(UNAVAILABLE);
     }
     for file in [".llm-wiki/ingest-queue.json", ".llm-wiki/ingest-cache.json"] {
@@ -508,18 +516,135 @@ fn headers(root: &Path) -> Result<Vec<SourceHeader>, &'static str> {
     Ok(rows)
 }
 
+fn resolve_desktop_root(
+    projects: Vec<ProjectEntry>,
+    state: Option<&Value>,
+    id: &str,
+    selected: Option<&str>,
+) -> Result<PathBuf, &'static str> {
+    // Desktop IDs are opaque marker values, not HTTP path segments. Some
+    // existing projects use names like "research.v1". Never accept a path
+    // fallback or the HTTP alias for the currently active project.
+    if id.trim().is_empty() || id.eq_ignore_ascii_case("current") || Path::new(id).is_absolute() {
+        return Err(UNAVAILABLE);
+    }
+    // The local API lists a directory only once. An older registration can
+    // mask the desktop UUID there. Keep the public API's IDs unchanged and
+    // require both the registry and the marker to confirm any hidden UUID.
+    let registered = state
+        .and_then(|s| s.get("projectRegistry"))
+        .and_then(|r| r.get(id))
+        .and_then(|p| p.get("path"))
+        .and_then(Value::as_str)
+        .map(super::normalize_path);
+    let mut matches = projects.into_iter().filter(|p| {
+        let path = Path::new(&p.path);
+        selected.is_none_or(|chosen| path == Path::new(chosen))
+            && (p.id == id || registered.as_deref().is_some_and(|s| path == Path::new(s)))
+    });
+    let entry = matches.next().ok_or(UNAVAILABLE)?;
+    if matches.next().is_some() {
+        return Err(UNAVAILABLE);
+    }
+    let root = PathBuf::from(entry.path);
+    check_root(&root, id, entry.id != id)?;
+    Ok(root)
+}
+
+fn desktop_root(
+    app: &AppHandle,
+    id: &str,
+    selected: Option<&str>,
+) -> Result<PathBuf, &'static str> {
+    // The store is live before its debounced save and before the HTTP cache
+    // expires. Use the same registration for both the list and the ID check.
+    let state = app
+        .get_store("app-state.json")
+        .map(|store| {
+            json!({
+                "projectRegistry": store.get("projectRegistry"),
+                "recentProjects": store.get("recentProjects"),
+            })
+        })
+        .or_else(|| super::read_app_state(app));
+    resolve_desktop_root(
+        super::projects_from_state(state.as_ref()),
+        state.as_ref(),
+        id,
+        selected,
+    )
+}
+
+// The general file tree can contain symbolic links. After resolving the
+// project, check each component of the saved reference on disk again.
+fn check_workspace_file(root: &Path, rel: &str) -> Result<(), &'static str> {
+    if rel.split('/').any(|part| part.starts_with('.')) {
+        return Err(INVALID_PATH);
+    }
+    let extension = rel
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    let allowed = (rel.starts_with("wiki/") && extension.as_deref() == Some("md"))
+        || (rel.starts_with("raw/sources/")
+            && matches!(
+                extension.as_deref(),
+                Some(
+                    "pdf"
+                        | "md"
+                        | "txt"
+                        | "doc"
+                        | "docx"
+                        | "xls"
+                        | "xlsx"
+                        | "odt"
+                        | "rtf"
+                        | "eml"
+                        | "png"
+                        | "jpg"
+                        | "jpeg"
+                        | "webp"
+                )
+            ));
+    if !allowed || !confined_file(root, rel)? {
+        return Err(INVALID_PATH);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn verify_workspace_file(
+    app: AppHandle,
+    webview: Webview,
+    project_id: String,
+    project_path: String,
+    relative_path: String,
+) -> Result<(), &'static str> {
+    if webview.label() != "main" {
+        return Err("Invalid sender");
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        // A copied project can share its original's UUID. Never redirect a
+        // click to another directory merely because the IDs match.
+        let root = desktop_root(&app, &project_id, Some(&project_path))?;
+        check_workspace_file(&root, &relative_path)
+    })
+    .await
+    .map_err(|_| INVALID_PATH)?
+}
+
 #[tauri::command]
 pub(crate) async fn list_local_source_documents(
     app: AppHandle,
     webview: Webview,
     project_id: String,
+    project_path: Option<String>,
 ) -> Result<Vec<SourceDocument>, &'static str> {
     if webview.label() != "main" {
         return Err("Invalid sender");
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let p = project(&app, &project_id, Action::Status)?;
-        documents(Path::new(&p.path))
+        let root = desktop_root(&app, &project_id, project_path.as_deref())?;
+        documents(&root)
     })
     .await
     .map_err(|_| "Could not list source documents")?
@@ -530,13 +655,14 @@ pub(crate) async fn list_local_source_headers(
     app: AppHandle,
     webview: Webview,
     project_id: String,
+    project_path: Option<String>,
 ) -> Result<Vec<SourceHeader>, &'static str> {
     if webview.label() != "main" {
         return Err("Invalid sender");
     }
     tauri::async_runtime::spawn_blocking(move || {
-        let p = project(&app, &project_id, Action::Status)?;
-        headers(Path::new(&p.path))
+        let root = desktop_root(&app, &project_id, project_path.as_deref())?;
+        headers(&root)
     })
     .await
     .map_err(|_| "Could not read source headers")?

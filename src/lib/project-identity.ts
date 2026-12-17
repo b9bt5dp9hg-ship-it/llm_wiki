@@ -30,7 +30,7 @@ export interface ProjectRegistryEntry {
   id: string
   path: string       // latest known filesystem path (normalized forward slashes)
   name: string
-  lastOpened: number
+  lastOpened?: number // Older registrations may predate the first desktop visit.
 }
 
 export type ProjectRegistry = Record<string, ProjectRegistryEntry>
@@ -41,11 +41,8 @@ function identityPath(projectPath: string): string {
   return `${normalizePath(projectPath)}/.llm-wiki/project.json`
 }
 
-/**
- * Return the project's stable UUID. Generates + writes one on first call
- * for a project that doesn't have `.llm-wiki/project.json` yet.
- */
-async function readExistingProjectId(projectPath: string): Promise<string | null> {
+/** A saved link must never create an identity in a replacement project. */
+export async function readExistingProjectId(projectPath: string): Promise<string | null> {
   try {
     const raw = await readFile(identityPath(projectPath))
     const parsed = JSON.parse(raw) as ProjectIdentity
@@ -58,6 +55,7 @@ async function readExistingProjectId(projectPath: string): Promise<string | null
   return null
 }
 
+/** Create the identity if needed when opening a project directly. */
 export async function ensureProjectId(projectPath: string): Promise<string> {
   const pp = normalizePath(projectPath)
   return withProjectLock(`${pp}\0project-identity`, async () => {
@@ -177,14 +175,17 @@ async function getStore() {
   return load(STORE_NAME, { autoSave: true, defaults: {} })
 }
 
-export async function loadRegistry(): Promise<ProjectRegistry> {
-  try {
-    const store = await getStore()
-    const registry = await store.get<ProjectRegistry>(REGISTRY_KEY)
-    return registry ?? {}
-  } catch {
-    return {}
+export async function readProjectRegistry(): Promise<ProjectRegistry> {
+  const store = await getStore()
+  const registry = await store.get<ProjectRegistry>(REGISTRY_KEY)
+  if (registry != null && (Array.isArray(registry) || typeof registry !== "object")) {
+    throw new Error("Invalid project registry")
   }
+  return registry ?? {}
+}
+
+export async function loadRegistry(): Promise<ProjectRegistry> {
+  return readProjectRegistry().catch(() => ({}))
 }
 
 async function saveRegistry(registry: ProjectRegistry): Promise<void> {

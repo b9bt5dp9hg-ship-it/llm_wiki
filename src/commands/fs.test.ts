@@ -2,13 +2,61 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
+  set: vi.fn(),
 }))
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: mocks.invoke,
 }))
 
-import { createDirectory, listDirectory, writeFile, writeFileAtomic } from "./fs"
+vi.mock("@tauri-apps/plugin-store", () => ({
+  load: async () => ({ get: async () => ({}), set: mocks.set }),
+}))
+
+import { createDirectory, listDirectory, openProject, writeFile, writeFileAtomic } from "./fs"
+
+describe("opening a project by existing identity", () => {
+  const project = { path: "/Shelf/Project", name: "Project" }
+  const expected = "11111111-1111-4111-8111-111111111111"
+  beforeEach(() => {
+    mocks.set.mockClear()
+    mocks.invoke.mockReset().mockResolvedValueOnce(project)
+  })
+
+  it.each([null, "{", JSON.stringify({ id: "another-project" })])(
+    "leaves missing, invalid and replaced identities untouched (%s)", async raw => {
+      if (raw === null) mocks.invoke.mockRejectedValueOnce(new Error("Missing file"))
+      else mocks.invoke.mockResolvedValueOnce(raw)
+      const result = await openProject(project.path, expected)
+      expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual(["open_project", "read_file"])
+      expect(mocks.set).not.toHaveBeenCalled()
+      expect(result).toBeNull()
+    },
+  )
+
+  it("rejects a changed directory before reading an identity or registering it", async () => {
+    expect(await openProject("/Shelf/Other", expected)).toBeNull()
+    expect(mocks.invoke).toHaveBeenCalledOnce()
+    expect(mocks.set).not.toHaveBeenCalled()
+  })
+
+  it("only registers an existing matching project", async () => {
+    mocks.invoke.mockResolvedValueOnce(JSON.stringify({ id: expected }))
+    expect(await openProject(project.path, expected)).toEqual({ ...project, id: expected })
+    expect(mocks.invoke.mock.calls[1][1].path).toBe("/Shelf/Project/.llm-wiki/project.json")
+    expect(mocks.set).toHaveBeenCalledWith("projectRegistry", expect.objectContaining({
+      [expected]: expect.objectContaining({ path: project.path }),
+    }))
+  })
+
+  it("still creates an identity on an explicit first open without a target", async () => {
+    mocks.invoke.mockRejectedValueOnce(new Error("Missing file"))
+    const result = await openProject(project.path)
+    expect(result.id).toBeTruthy()
+    expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual(["open_project", "read_file", "write_file"])
+    expect(mocks.set).toHaveBeenCalledOnce()
+  })
+})
 
 describe("fs command path guards", () => {
   beforeEach(() => {

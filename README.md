@@ -417,7 +417,9 @@ npm run tauri dev      # Development
 npm run tauri build    # Production build
 ```
 
-Local macOS install: `scripts/install-macos-app.sh` copies the built app to `/Applications` and signs it with your "Apple Development" certificate. Without that, the ad-hoc signature changes on every build and macOS silently drops Full Disk Access.
+On macOS, keep one installation at `/Applications/LLM Wiki.app` with the identifier `com.llmwiki.app`. Workspaces, checklists and projects share this app. Test changes with fixtures in the existing test suite. Do not create a separately named client, app identifier or test installation.
+
+`scripts/install-macos-app.sh` updates that location and rejects alternate destinations. It signs the built app with your "Apple Development" certificate. Without that, the ad-hoc signature changes on every build and macOS silently drops Full Disk Access.
 
 ### Chrome Extension
 
@@ -472,11 +474,23 @@ After install, the agent can answer prompts like "what does my LLM Wiki say abou
 - **Skill repo**: <https://github.com/nashsu/llm_wiki_skill>
 - **Trigger discipline**: it intentionally does **not** trigger on generic "search my notes" / "check my Obsidian / Notion / Logseq" — only when you explicitly name LLM Wiki / `my wiki` / `知识库`.
 
+### Returning to a project
+
+Use **Switch Project** to search the local registry by name or path. The star keeps a project in **Favorites** even after it drops out of **Recent Projects**. Removing a recent item leaves its registration and files intact. When one project matches, press Enter to open it.
+
+Open the **Wiki** view with no file selected to see **Workspace** (German **Arbeitsplatz**). Use the plus button to create a working folder for a case, research question or release. Bookmark files in the inbox, preview or workspace. The active folder holds your checklist, next step and optional follow-up date. Dates are manual visual cues. They do not trigger notifications.
+
+**Find in project** uses the existing file index. Search by file name, path, reference such as `24/26` or issue such as `#143`. Select **Save search** to recall one query and category per folder. For example, collect a PDF from the inbox, its source page and a synthesis in the same folder. Use the folder button in the preview to return to the checklist.
+
+The workspace checks the project and the selected file on disk before opening it. Missing files and symbolic links stay closed. An unavailable reference stays on the checklist until removed. A check mark records your own progress. It does not certify the file or its contents.
+
+**Copy handoff** puts the folder name, note, date, manual check marks and relative file paths on the clipboard. Review the text before sharing. Favorites, notes, saved searches and references use local webview storage without additional encryption. Folders are bound to both project ID and directory, so moving a project or clearing app storage can hide or remove them. Keep permanent records in wiki pages. Removing a working folder leaves source files and pages intact.
+
 ### Project inbox and local source API
 
 Open **Inbox** in the project sidebar. Choose a folder to narrow the list to a collection. The app remembers that filter separately for each project. Switch between German and English in the inbox header.
 
-**Today** and **Last 7 days** use local calendar days. Dates come from file creation time where available, with modification time as a fallback. **Needs review** collects documents with missing or ambiguous evidence and interrupted imports. Open a PDF, inspect its source pages, or search for related records. Browsing the inbox does not enqueue documents.
+**Today**, **Last 7 days** and **Last 30 days** use local calendar days, including today. Dates come from file creation time where available, with modification time as a fallback. **Needs review** collects documents with missing or ambiguous evidence and interrupted imports. Open a PDF, inspect its source pages, or search for related records. Browsing the inbox does not enqueue documents.
 
 #### Local integration
 

@@ -13,7 +13,7 @@ export const messages = {
   de: {
     title: "Posteingang", subtitle: "PDFs und ihre Quellen im aktuellen Projekt",
     focused: "Ausgewähltes PDF", back: "Zurück zu meinen Filtern", unavailable: "Das ausgewählte PDF ist nicht mehr verfügbar.",
-    today: "Heute", week: "Letzte 7 Tage", review: "Prüfen", all: "Alle",
+    today: "Heute", week: "Letzte 7 Tage", month: "Letzte 30 Tage", review: "Prüfen", all: "Alle",
     search: "Titel, Dateiname oder Ordner", folder: "Alle Ordner", clear: "Filter zurücksetzen",
     refresh: "Aktualisieren", waiting: "Lade Dokumente …", more: "Weitere anzeigen",
     error: "Der Posteingang konnte nicht vollständig gelesen werden. Bitte erneut laden.",
@@ -31,7 +31,7 @@ export const messages = {
   en: {
     title: "Inbox", subtitle: "PDFs and their source pages in this project",
     focused: "Selected PDF", back: "Back to my filters", unavailable: "The selected PDF is no longer available.",
-    today: "Today", week: "Last 7 days", review: "Needs review", all: "All",
+    today: "Today", week: "Last 7 days", month: "Last 30 days", review: "Needs review", all: "All",
     search: "Title, filename or folder", folder: "All folders", clear: "Reset filters",
     refresh: "Refresh", waiting: "Loading documents…", more: "Show more",
     error: "The inbox could not be read completely. Please refresh.",

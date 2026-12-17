@@ -4,6 +4,8 @@ import { loadCache } from "./ingest-cache"
 import type { IngestTask } from "./ingest-queue"
 import { sourcePages, sourceStatus } from "./local-source-api"
 import { getFileStem, getRelativePath } from "./path-utils"
+import { localFileQuery } from "./local-file-query"
+import { projectLocationKey } from "./project-catalog"
 import type { WikiProject } from "@/types/wiki"
 
 export interface DocumentFile { path: string; addedAt: number }
@@ -16,8 +18,10 @@ export interface InboxDocument extends DocumentFile {
   pageTitles: string[]
 }
 export type InboxRow = InboxDocument & { status: ReturnType<typeof sourceStatus>["status"] | "unverified" }
-export type InboxFilter = "today" | "week" | "review" | "all"
-export const inboxKey = (projectId: string) => "source-inbox:folder:" + projectId
+export type InboxFilter = "today" | "week" | "month" | "review" | "all"
+// The old ID-only key cannot be attributed to one of several copies. Leave it
+// untouched and remember a new filter only when the user chooses one.
+export const inboxKey = (project: WikiProject) => "source-inbox:v2:folder:" + projectLocationKey(project)
 
 function displayFile(doc: DocumentFile) {
   return {
@@ -45,8 +49,8 @@ export function snapshotInbox(
   }).sort((a, b) => b.addedAt - a.addedAt || a.path.localeCompare(b.path))
 }
 
-export function listInboxFiles(projectId: string) {
-  return invoke<DocumentFile[]>("list_local_source_documents", { projectId })
+export function listInboxFiles(projectId: string, projectPath: string) {
+  return invoke<DocumentFile[]>("list_local_source_documents", { projectId, projectPath })
 }
 
 export function visibleInbox(
@@ -64,9 +68,9 @@ export function visibleInbox(
 
 // Native reads only. Opening this view never starts a rescan or a model.
 export async function readInbox(project: WikiProject) {
-  const args = { projectId: project.id }
+  const args = { projectId: project.id, projectPath: project.path }
   const [documents, headers, cache] = await Promise.all([
-    listInboxFiles(project.id),
+    listInboxFiles(project.id, project.path),
     invoke<SourceHeader[]>("list_local_source_headers", args),
     loadCache(project.path),
   ])
@@ -109,15 +113,14 @@ export function inboxFolders(documents: InboxDocument[]): string[] {
 }
 
 export function filterInbox(rows: InboxRow[], folder: string, search: string, filter: InboxFilter, now: Date) {
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (filter === "week" ? 6 : 0))
+  const days = filter === "month" ? 30 : filter === "week" ? 7 : filter === "today" ? 1 : 0
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - days + 1)
   const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
-  const words = search.trim().toLowerCase().normalize().split(/\s+/).filter(Boolean)
+  const matches = search.trim() ? localFileQuery(search) : null
   return rows.filter((row) => {
     if (folder && row.folder !== folder && !row.folder.startsWith(folder + "/")) return false
     if (filter === "review" && !["ambiguous", "missing", "failed", "cancelled"].includes(row.status)) return false
-    if ((filter === "today" || filter === "week") && (row.addedAt < +start || row.addedAt >= +end)) return false
-    if (!words.length) return true
-    const text = [row.path, row.title, ...row.pageTitles].join(" ").toLowerCase().normalize()
-    return words.every((word) => text.includes(word))
+    if (days && !(row.addedAt >= +start && row.addedAt < +end)) return false
+    return !matches || matches(row.path, row.title, ...row.pageTitles)
   })
 }

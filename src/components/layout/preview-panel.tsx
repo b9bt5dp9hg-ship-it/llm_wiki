@@ -7,6 +7,8 @@ import { WikiEditor } from "@/components/editor/wiki-editor"
 import { FilePreview } from "@/components/editor/file-preview"
 import { getFileName } from "@/lib/path-utils"
 import { createPreviewFileSession, registerPreviewEditor, type PreviewFileWriteOutcome } from "@/lib/preview-file-session"
+import { WorkspaceHome } from "@/components/workspace/workspace-home"
+import { FolderBookmark, WorkspaceLink } from "@/components/workspace/workspace-context"
 
 export function PreviewPanel() {
   const { t } = useTranslation()
@@ -106,11 +108,7 @@ export function PreviewPanel() {
   }, [])
 
   if (!selectedFile) {
-    return (
-      <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-        Select a file to preview
-      </div>
-    )
+    return <WorkspaceHome />
   }
 
   const category = getFileCategory(selectedFile)
@@ -130,9 +128,13 @@ export function PreviewPanel() {
           </button>
           <span className="truncate text-xs text-muted-foreground" title={selectedFile}>{fileName}</span>
         </div>
-        <button type="button" onClick={closePreview} className="shrink-0 rounded p-1 text-muted-foreground hover:bg-accent" title={t("common.close")} aria-label={t("common.close")}>
-          <X className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex min-w-0 items-center gap-1">
+          {!externalPreview && <FolderBookmark path={selectedFile} />}
+          <WorkspaceLink />
+          <button type="button" onClick={closePreview} className="shrink-0 rounded p-1 text-muted-foreground hover:bg-accent" title={t("common.close")} aria-label={t("common.close")}>
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
       <div className="flex-1 min-w-0 overflow-auto">
         {externalPreview?.path === selectedFile ? (

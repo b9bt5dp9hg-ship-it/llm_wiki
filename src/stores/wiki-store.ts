@@ -1,6 +1,7 @@
 import { create } from "zustand"
 import type { InboxFilter, DocumentFile } from "@/lib/source-inbox"
 import type { WikiProject, FileNode } from "@/types/wiki"
+import type { FollowUp } from "@/lib/follow-ups"
 import { DEFAULT_SOURCE_WATCH_CONFIG } from "@/lib/source-watch-config"
 import {
   buildProjectPathIndexFromTree,
@@ -396,6 +397,7 @@ export interface ExternalPreview {
 
 interface WikiState {
   project: WikiProject | null
+  projectFollowUp?: FollowUp
   fileTree: FileNode[]
   /**
    * Lightweight lookup index derived from `fileTree`. Production code must
@@ -466,7 +468,7 @@ interface WikiState {
   graphUiState: GraphUiState
   dataVersion: number
 
-  setProject: (project: WikiProject | null) => void
+  setProject: (project: WikiProject | null, followUp?: FollowUp) => void
   setFileTree: (tree: FileNode[], options?: { syncPathIndex?: boolean }) => void
   setProjectPathIndexFromTree: (tree: FileNode[]) => void
   setSelectedFile: (path: string | null) => void
@@ -504,6 +506,7 @@ interface WikiState {
 
 export const useWikiStore = create<WikiState>((set) => ({
   project: null,
+  projectFollowUp: undefined,
   fileTree: [],
   projectPathIndex: createEmptyProjectPathIndex(),
   selectedFile: null,
@@ -556,7 +559,11 @@ export const useWikiStore = create<WikiState>((set) => ({
 
   dataVersion: 0,
 
-  setProject: (project) => set({ project, inboxFocus: null, inboxFilters: { filter: "week", query: "" } }),
+  // The keyed workspace reads the initial destination on its first render.
+  setProject: (project, followUp) => set({
+    project, projectFollowUp: project ? followUp : undefined,
+    inboxFocus: null, inboxFilters: { filter: "week", query: "" },
+  }),
   setFileTree: (fileTree, options) => {
     if (options?.syncPathIndex === false) {
       set({ fileTree })
