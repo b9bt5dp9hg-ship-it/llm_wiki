@@ -99,10 +99,16 @@ export function ScannerView() {
         <Section title={status?.active ? t.working : t.idle}>
           {status && (
             <div className="mb-3">
-              <div className="mb-1 flex justify-between text-sm"><span>{status.text}</span><span className="tabular-nums">{percent(status.progress)} %</span></div>
-              <div className="h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent(status.progress)}>
-                <div className="h-full bg-primary transition-all" style={{ width: `${percent(status.progress)}%` }} />
-              </div>
+              {status.active ? (
+                <>
+                  <div className="mb-1 flex justify-between text-sm"><span>{status.text}</span><span className="tabular-nums">{percent(status.progress)} %</span></div>
+                  <div className="h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent(status.progress)}>
+                    <div className="h-full bg-primary transition-all" style={{ width: `${percent(status.progress)}%` }} />
+                  </div>
+                </>
+              ) : (
+                <p className="text-sm text-muted-foreground">{t.lastRun}: {status.text}</p>
+              )}
             </div>
           )}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
