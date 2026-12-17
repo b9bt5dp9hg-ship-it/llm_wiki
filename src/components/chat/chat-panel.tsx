@@ -356,6 +356,7 @@ function normalizeBackendToolName(tool: string) {
   if (normalized === "skill_read_file") return "project_file_read" as const
   if (normalized === "source_search") return "project_file_read" as const
   if (normalized === "graph_search") return "graph_search" as const
+  if (normalized.startsWith("code_")) return "project_file_read" as const
   if (normalized === "web_search") return "web_search" as const
   if (normalized === "anytxt_search") return "anytxt_search" as const
   if (normalized === "shell_exec") return "shell_exec" as const

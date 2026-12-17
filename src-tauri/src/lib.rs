@@ -1,6 +1,7 @@
 mod agent;
 mod api_server;
 mod clip_server;
+mod code_graph;
 mod commands;
 mod cors;
 mod panic_guard;
@@ -63,6 +64,11 @@ fn api_server_reload_config() -> String {
     .unwrap_or_else(|e| format!("error: {e}"))
 }
 
+fn code_graph_of(app: &tauri::AppHandle) -> Option<std::sync::Arc<code_graph::state::CodeGraphState>> {
+    app.try_state::<std::sync::Arc<code_graph::state::CodeGraphState>>()
+        .map(|state| state.inner().clone())
+}
+
 #[tauri::command]
 async fn agent_start_turn(
     app: tauri::AppHandle,
@@ -113,7 +119,8 @@ async fn agent_start_turn(
         runtime_config.llm,
         runtime_config.web_search,
         runtime_config.anytxt,
-    );
+    )
+    .with_code_graph(code_graph_of(&app));
     let user_message = request.message.clone();
     let persist_session = request.persist_session;
     let cancellation = app
@@ -199,7 +206,8 @@ async fn agent_start_turn_stream(
         runtime_config.llm,
         runtime_config.web_search,
         runtime_config.anytxt,
-    );
+    )
+    .with_code_graph(code_graph_of(&app));
     let app_for_task = app.clone();
     let project_for_task = project.clone();
     let session_for_task = active_session_id.clone();
@@ -644,6 +652,7 @@ pub fn run() {
             app.manage(commands::file_sync::FileSyncState::default());
             app.manage(agent::session::AgentSessionStore::default());
             app.manage(agent::cancel::AgentCancellationRegistry::default());
+            app.manage(commands::code_graph::managed_state(app.handle())?);
             app.manage(CloseBehaviorState(Mutex::new("minimize".to_string())));
             app.manage(TrayAvailabilityState(Mutex::new(false)));
             // Start the API before optional desktop integrations so the
@@ -688,6 +697,19 @@ pub fn run() {
             commands::fs::find_related_wiki_pages,
             commands::fs::create_directory,
             commands::fs::file_exists,
+            commands::code_graph::code_repos_list,
+            commands::code_graph::code_repo_add,
+            commands::code_graph::code_repo_remove,
+            commands::code_graph::code_folder_probe,
+            commands::code_graph::code_graph_overview,
+            commands::code_graph::code_graph_search,
+            commands::code_graph::code_graph_node,
+            commands::code_graph::code_graph_neighborhood,
+            commands::code_graph::code_graph_community,
+            commands::code_graph::code_graph_path,
+            commands::code_graph::code_graph_dependents,
+            commands::code_graph::code_graph_update,
+            commands::code_graph::code_open_file,
             commands::fs::get_file_modified_time,
             commands::fs::get_file_size,
             commands::fs::get_file_md5,

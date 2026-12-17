@@ -1,5 +1,6 @@
 import { useState, useCallback, useMemo, useEffect, useLayoutEffect, useRef, useId } from "react"
 import { Search, FileText, ImageIcon, X, ArrowUpRight } from "lucide-react"
+import { CodeHits } from "@/components/code/code-hits"
 import { useWikiStore } from "@/stores/wiki-store"
 import { createSearchSession, tokenizeQuery, type SearchResult, type ImageRef } from "@/lib/search"
 import { useTranslation } from "react-i18next"
@@ -36,6 +37,7 @@ export function SearchView() {
   const [results, setResults] = useState<SearchResult[]>([])
   const [searching, setSearching] = useState(false)
   const [hasSearched, setHasSearched] = useState(false)
+  const [submittedQuery, setSubmittedQuery] = useState("")
   // Lightbox state — null when closed. Held inline rather than via
   // a global store: nothing else needs to know which image is in
   // the lightbox, and search-view-local state means the modal
@@ -50,6 +52,7 @@ export function SearchView() {
     setResults([])
     setSearching(false)
     setHasSearched(false)
+    setSubmittedQuery("")
     return () => navigationSessionRef.current.invalidate()
   }, [project?.path])
 
@@ -71,6 +74,7 @@ export function SearchView() {
       }
       setSearching(true)
       setHasSearched(true)
+      setSubmittedQuery(q)
       const pending = session.run(normalizePath(project.path), q)
       const token = session.generation
       try {
@@ -227,6 +231,8 @@ export function SearchView() {
           />
         </div>
       </div>
+
+      <CodeHits query={submittedQuery} />
 
       {/*
        * Body. Two independently scrollable regions: images (capped

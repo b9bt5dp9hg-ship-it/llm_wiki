@@ -1,6 +1,6 @@
-import { useState, useEffect } from "react"
+import { Fragment, useState, useEffect } from "react"
 import {
-  FileText, FolderOpen, Inbox, Search, Network, ClipboardCheck, Settings, ArrowLeftRight, ClipboardList, Globe, MessageSquare, Sparkles,
+  Code2, FileText, FolderOpen, Inbox, Search, Network, ClipboardCheck, Settings, ArrowLeftRight, ClipboardList, Globe, MessageSquare, Sparkles,
 } from "lucide-react"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -10,25 +10,24 @@ import { useUpdateStore, hasAvailableUpdate } from "@/stores/update-store"
 import { inboxLanguage, messages } from "@/components/inbox/inbox-labels"
 import { useTranslation } from "react-i18next"
 import logoImg from "@/assets/logo.jpg"
-import type { WikiState } from "@/stores/wiki-store"
+import { NAV_GROUPS, type NavView } from "./nav-groups"
 import {
   isResearchPanelVisible,
   nextResearchPanelNavState,
 } from "./research-panel-nav"
 import { iconControlAria, withPendingCount } from "./icon-sidebar-a11y"
 
-type NavView = WikiState["activeView"]
-
-const NAV_ITEMS: { view: NavView; icon: typeof FileText; labelKey: string }[] = [
-  { view: "chat", icon: MessageSquare, labelKey: "nav.chat" },
-  { view: "wiki", icon: FileText, labelKey: "nav.wiki" },
-  { view: "inbox", icon: Inbox, labelKey: "nav.inbox" },
-  { view: "sources", icon: FolderOpen, labelKey: "nav.sources" },
-  { view: "search", icon: Search, labelKey: "nav.search" },
-  { view: "graph", icon: Network, labelKey: "nav.graph" },
-  { view: "lint", icon: ClipboardCheck, labelKey: "nav.lint" },
-  { view: "review", icon: ClipboardList, labelKey: "nav.review" },
-]
+const NAV_ITEMS: Partial<Record<NavView, { icon: typeof FileText; labelKey: string }>> = {
+  chat: { icon: MessageSquare, labelKey: "nav.chat" },
+  wiki: { icon: FileText, labelKey: "nav.wiki" },
+  inbox: { icon: Inbox, labelKey: "nav.inbox" },
+  sources: { icon: FolderOpen, labelKey: "nav.sources" },
+  search: { icon: Search, labelKey: "nav.search" },
+  graph: { icon: Network, labelKey: "nav.graph" },
+  lint: { icon: ClipboardCheck, labelKey: "nav.lint" },
+  review: { icon: ClipboardList, labelKey: "nav.review" },
+  code: { icon: Code2, labelKey: "nav.code" },
+}
 
 interface IconSidebarProps {
   onSwitchProject: () => void
@@ -89,7 +88,11 @@ export function IconSidebar({ onSwitchProject }: IconSidebarProps) {
         </div>
         {/* Top: main nav items + Deep Research */}
         <div className="flex min-h-0 flex-1 flex-col items-center gap-1 overflow-y-auto [&>button]:shrink-0">
-          {NAV_ITEMS.map(({ view, icon: Icon, labelKey }) => {
+          {NAV_GROUPS.map((group, index) => (
+          <Fragment key={group[0]}>
+          {index > 0 && <div role="separator" className="my-1 h-px w-6 shrink-0 bg-border" />}
+          {group.map((view) => {
+            const { icon: Icon, labelKey } = NAV_ITEMS[view]!
             const label = view === "inbox" ? messages[inboxLanguage()].title
               : view === "review" ? withPendingCount(t(labelKey), pendingCount) : t(labelKey)
             return (
@@ -116,6 +119,9 @@ export function IconSidebar({ onSwitchProject }: IconSidebarProps) {
             </Tooltip>
             )
           })}
+          </Fragment>
+          ))}
+          <div role="separator" className="my-1 h-px w-6 shrink-0 bg-border" />
           {/* Deep Research — same row as other nav items */}
           <Tooltip>
             <TooltipTrigger

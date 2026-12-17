@@ -27,6 +27,8 @@ AGENTS.md
 
 # Benchmark and test data (local only)
 tests/
+# Integration tests of the native code graph harness are tracked.
+!tools/code-graph-tests/tests/
 
 # Editor directories and files
 .vscode/*
@@ -52,3 +54,6 @@ pnpm-debug.log*
 
 # Bounded local worktrees
 .worktrees/
+
+# Browser preview of the Code area
+dist-code-preview/
