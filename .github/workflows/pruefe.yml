@@ -11,6 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Test local knowledge cache with offline fixtures
+        run: python3 -B -m unittest discover -s tools/wiki-cache -v
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
