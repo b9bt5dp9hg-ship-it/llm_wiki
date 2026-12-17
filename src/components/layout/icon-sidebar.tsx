@@ -1,6 +1,6 @@
 import { Fragment, useState, useEffect } from "react"
 import {
-  Code2, FileText, FolderOpen, Inbox, Search, Network, ClipboardCheck, Settings, ArrowLeftRight, ClipboardList, Globe, MessageSquare, Sparkles,
+  Code2, ScanLine, FileText, FolderOpen, Inbox, Search, Network, ClipboardCheck, Settings, ArrowLeftRight, ClipboardList, Globe, MessageSquare, Sparkles,
 } from "lucide-react"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -27,6 +27,7 @@ const NAV_ITEMS: Partial<Record<NavView, { icon: typeof FileText; labelKey: stri
   lint: { icon: ClipboardCheck, labelKey: "nav.lint" },
   review: { icon: ClipboardList, labelKey: "nav.review" },
   code: { icon: Code2, labelKey: "nav.code" },
+  scanner: { icon: ScanLine, labelKey: "nav.scanner" },
 }
 
 interface IconSidebarProps {

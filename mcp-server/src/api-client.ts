@@ -406,6 +406,11 @@ export class LlmWikiApiClient {
     return Array.isArray(json.repos) ? json.repos.map((repo) => requireObject(repo, "code repository")) : []
   }
 
+  async scannerOverview(): Promise<Record<string, unknown>> {
+    const json = await this.request("/scanner")
+    return requireObject(json.scanner, "scanner overview")
+  }
+
   async codeSearch(query: string, options: { repo?: string; topK?: number } = {}): Promise<string> {
     const json = await this.request("/code/search", { body: { query, repo: options.repo, topK: options.topK } })
     return String(json.text ?? "")

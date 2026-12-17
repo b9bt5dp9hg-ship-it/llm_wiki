@@ -409,8 +409,20 @@ fn handle_request(
         (&Method::Post, ["projects", project_id, "chat", session_id, "cancel"]) => {
             handle_cancel_chat(app, project_id, session_id)
         }
+        (&Method::Get, ["scanner"]) => handle_scanner(),
         (method, ["code", ..]) => handle_code(app, method, &parts, body),
         _ => err(404, "Not found"),
+    }
+}
+
+/// Read-only: the Scanner area's overview, for chat and MCP tools. Starting jobs stays in the app.
+fn handle_scanner() -> ApiResponse {
+    match crate::scanner::home_dir() {
+        Ok(home) => ok(json!({
+            "ok": true,
+            "scanner": crate::scanner::overview(&home, crate::scanner::now_seconds()),
+        })),
+        Err(error) => err(500, error),
     }
 }
 

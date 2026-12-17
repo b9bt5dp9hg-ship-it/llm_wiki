@@ -63,6 +63,7 @@ When API unauthenticated mode is enabled, omit `LLM_WIKI_API_TOKEN`. If MCP acce
 - `llm_wiki_graph`: query the app's knowledge graph endpoint.
 - `llm_wiki_rescan_sources`: trigger a Source Watch rescan using the user's configured rules.
 - `llm_wiki_code_repos`, `llm_wiki_code_search`, `llm_wiki_code_node`, `llm_wiki_code_path`, `llm_wiki_code_dependents`: read the code graphs of the repositories listed in the app's Code area. Use them for source code and `llm_wiki_search` for everything else. They need the running app.
+- `llm_wiki_scanner_status`, `llm_wiki_scanner_review`, `llm_wiki_scanner_deadlines`: read what the BRUNIQO scan sorter shows in the app's Scanner area (work status, review folder, open deadlines). Read-only; starting sorter jobs stays in the app. They need the running app.
 - `llm_wiki_embed_page`: start indexing one `wiki/*.md` page asynchronously and return a job ID immediately, including for very large pages.
 - `llm_wiki_embedding_status`: poll that job ID until its status is `completed` or `failed`; completed jobs include the final embedding result.
 

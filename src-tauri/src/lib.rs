@@ -2,6 +2,7 @@ mod agent;
 mod api_server;
 mod clip_server;
 mod code_graph;
+mod scanner;
 mod commands;
 mod cors;
 mod panic_guard;
@@ -697,6 +698,8 @@ pub fn run() {
             commands::fs::find_related_wiki_pages,
             commands::fs::create_directory,
             commands::fs::file_exists,
+            commands::scanner::scanner_overview,
+            commands::scanner::scanner_run,
             commands::code_graph::code_repos_list,
             commands::code_graph::code_repo_add,
             commands::code_graph::code_repo_remove,

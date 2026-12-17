@@ -1,4 +1,4 @@
-# Code graph reader tests
+# Code graph and scanner reader tests
 
 Run `cargo test --manifest-path tools/code-graph-tests/Cargo.toml`.
 This small harness tests the same `code_graph` module used by the Tauri
@@ -26,3 +26,6 @@ cargo run --release --manifest-path tools/code-graph-tests/Cargo.toml --example 
 ```
 
 Add `?lang=de` or `?theme=dark` to the address to change the look.
+
+The same crate also builds `src-tauri/src/scanner` (the Scanner area's reader and
+action whitelist), so its unit tests run without the desktop dependencies.

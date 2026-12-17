@@ -25,6 +25,7 @@
     "lint": "检查",
     "review": "待审阅",
     "code": "Code",
+    "scanner": "扫描",
     "skills": "Skills",
     "settings": "设置",
     "settingsShortcut": " (Cmd/Ctrl+,)",
